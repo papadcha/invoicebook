@@ -78,6 +78,7 @@ _ALWAYS_ALLOWED = {
     # lease / presence
     'whoami', 'send_heartbeat', 'list_presence', 'get_presence_status',
     'lease_tick', 'lease_status', 'lease_acquire', 'lease_takeover', 'lease_release', 'sync_load', 'sync_push_force',
+    'lease_request_takeover', 'lease_poll',
     # δεν γράφουν στη βάση: εξαγωγές/αναφορές σε αρχείο, ρυθμίσεις backup του PC
     'generate_efk_report', 'expvault_export_preview',
     'save_backup_config', 'set_backup_enabled', 'delete_remote', 'run_pdf_archive_now',
@@ -249,6 +250,12 @@ def handle(cmd, payload):
 
     if cmd == 'lease_release':
         return lease.release()
+
+    if cmd == 'lease_request_takeover':
+        return lease.request_takeover()
+
+    if cmd == 'lease_poll':
+        return lease.poll()
 
     if cmd == 'sync_load':
         return lease.load_newer(force=bool(payload.get('force')))

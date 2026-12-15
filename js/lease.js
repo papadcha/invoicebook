@@ -38,12 +38,16 @@ function _render(st) {
 
   const rows = [];
   const sy = (st && st.sync) || {};
+  const ho = st && st.handover;
 
   // 'disabled' = δεν έχει οριστεί προορισμός (ένας υπολογιστής)· τότε δεν εμφανίζεται τίποτα.
   if (st && st.mode !== 'disabled') {
-    if (!st.can_write && !st.sync_block) {
+    if (ho && ho.status === 'waiting') {
+      rows.push(_row(`⏳ <b>Αίτημα παράδοσης</b> στον ${escapeHtml(ho.holder || 'κάτοχο')} — αναμονή (${ho.elapsed}/${ho.timeout}″)…`));
+    } else if (!st.can_write && !st.sync_block) {
       if (st.mode === 'other') {
-        rows.push(_row(`🔒 <b>Μόνο προβολή</b> — το δικαίωμα καταχώρησης το έχει ο ${escapeHtml(st.holder || 'άλλος χρήστης')}.`,
+        const gave = st.handover_in ? ' (το παρέδωσες εσύ — η βάση ανέβηκε στον NAS)' : '';
+        rows.push(_row(`🔒 <b>Μόνο προβολή</b> — το δικαίωμα καταχώρησης το έχει ο ${escapeHtml(st.holder || 'άλλος χρήστης')}${gave}.`,
           `<button class="btn btn-sm btn-outline" onclick="leaseTakeover()">Ανάληψη</button>`));
       } else if (st.mode === 'checking') {
         rows.push(_row('⏳ <b>Έλεγχος δικαιώματος καταχώρησης…</b> (προσωρινά μόνο προβολή)'));
@@ -94,15 +98,39 @@ export async function leaseAcquire() {
   } catch (e) { window.App.toast('⚠️ ' + e.message, 'error'); }
 }
 
+let _pollTimer = null;
+
+// Μετά το αίτημα παράδοσης: poll ανά 2″ μέχρι να ολοκληρωθεί (done) ή να λήξει το timeout (forced).
+function _waitHandover() {
+  if (_pollTimer) clearInterval(_pollTimer);
+  _pollTimer = setInterval(async () => {
+    try {
+      const st = await window.pyCallStrict('lease_poll');
+      _render(st);
+      const h = st.handover;
+      if (!h || h.status === 'waiting') return;
+      clearInterval(_pollTimer); _pollTimer = null;
+      if (st.can_write) {
+        window.App.toast(h.status === 'forced'
+          ? '⚠️ Ο κάτοχος δεν απάντησε σε ' + h.timeout + '″ — ανέλαβες το δικαίωμα (η προηγούμενη βάση κρατήθηκε χωριστά)'
+          : '✅ Ο ' + (h.holder || 'κάτοχος') + ' παρέδωσε το δικαίωμα καταχώρησης', h.status === 'forced' ? 'warn' : 'ok');
+      } else {
+        window.App.toast('⚠️ Η παράδοση ολοκληρώθηκε αλλά η βάση χρειάζεται φόρτωση (δες το banner)', 'warn');
+      }
+    } catch (e) { clearInterval(_pollTimer); _pollTimer = null; window.App.toast('⚠️ ' + e.message, 'error'); }
+  }, 2000);
+}
+
 export function leaseTakeover() {
   const who = _last?.holder || 'ο άλλος χρήστης';
   window.App.confirmDelete(
-    `Ο ${who} έχει το δικαίωμα καταχώρησης. Αν το αναλάβεις, εκείνος θα περάσει σε «μόνο προβολή» και ό,τι δεν έχει ανέβει από τον υπολογιστή του δεν θα περιλαμβάνεται στη δική σου βάση. Να γίνει ανάληψη;`,
+    `Θα ζητηθεί από τον ${who} να παραδώσει το δικαίωμα καταχώρησης: η εφαρμογή του θα ανεβάσει τη βάση και θα περάσει σε «μόνο προβολή». Αν δεν απαντήσει σε 20″ (π.χ. είναι κλειστός ή χωρίς δίκτυο), το δικαίωμα θα αναληφθεί αναγκαστικά και ό,τι δεν έχει ανέβει από τον υπολογιστή του δεν θα περιλαμβάνεται στη δική σου βάση. Να ζητηθεί παράδοση;`,
     async () => {
       try {
-        const st = await window.pyCallStrict('lease_takeover');
+        const st = await window.pyCallStrict('lease_request_takeover');
         _render(st);
-        window.App.toast(st.can_write ? '✅ Ανέλαβες το δικαίωμα καταχώρησης' : '⚠️ Η ανάληψη δεν ολοκληρώθηκε', st.can_write ? 'ok' : 'warn');
+        if (st.handover && st.handover.status === 'waiting') _waitHandover();
+        else window.App.toast(st.can_write ? '✅ Έχεις το δικαίωμα καταχώρησης' : '⚠️ Η ανάληψη δεν ολοκληρώθηκε', st.can_write ? 'ok' : 'warn');
       } catch (e) { window.App.toast('⚠️ ' + e.message, 'error'); }
     });
 }

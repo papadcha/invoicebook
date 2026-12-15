@@ -167,6 +167,7 @@ const ALLOWED_PYTHON_COMMANDS = new Set([
   'update_allocation', 'delete_allocation', 'merge_bulk_pools',
   'send_heartbeat', 'list_presence', 'get_presence_status', 'whoami',
   'lease_status', 'lease_tick', 'lease_acquire', 'lease_takeover', 'lease_release', 'sync_load', 'sync_push_force',
+  'lease_request_takeover', 'lease_poll',
 ]);
 
 // Heartbeat + ανανέωση του δικαιώματος καταχώρησης (lease) στον ίδιο κύκλο — ίδιο με το ExpVault+.
@@ -174,6 +175,8 @@ const ALLOWED_PYTHON_COMMANDS = new Set([
 // κλείσιμο ή παράδοση (βλ. TODO.md «ΑΠΟΦΑΣΗ ΣΧΕΔΙΑΣΜΟΥ»).
 const PRESENCE_INTERVAL_MS = 90 * 1000;
 let presenceInterval = null;
+let pollInterval = null;
+const LEASE_POLL_INTERVAL_MS = 5 * 1000;
 
 function startPresenceHeartbeat() {
   const sendOnce = () => callPython('send_heartbeat')
@@ -182,6 +185,14 @@ function startPresenceHeartbeat() {
     .catch(e => console.error('[Lease] ανανέωση απέτυχε:', e.message));
   sendOnce();
   presenceInterval = setInterval(sendOnce, PRESENCE_INTERVAL_MS);
+
+  // Γρήγορος κύκλος (5″) για αιτήματα παράδοσης του δικαιώματος — χωρίς I/O στον NAS όταν δεν υπάρχει αίτημα.
+  let polling = false;
+  pollInterval = setInterval(() => {
+    if (polling) return;
+    polling = true;
+    callPython('lease_poll').catch(() => {}).finally(() => { polling = false; });
+  }, LEASE_POLL_INTERVAL_MS);
 }
 
 function setupIPC() {
@@ -371,6 +382,7 @@ app.whenReady().then(() => {
 
 app.on('window-all-closed', () => {
   if (presenceInterval) clearInterval(presenceInterval);
+  if (pollInterval) clearInterval(pollInterval);
   if (pythonProcess) {
     pythonProcess.stdin.end();
     pythonProcess.kill('SIGTERM');
