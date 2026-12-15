@@ -46,6 +46,29 @@ backup.DATA_DIR = os.path.dirname(DB_PATH)
 # ορισμό του backup.DB_PATH — το dbsync διαβάζει το backup.DB_PATH κατά το import.
 import presence
 import lease
+import dbsync
+
+
+def _schema_check(path):
+    """Προστασία συγχρονισμού βάσης: απορρίπτει βάση νεότερου σχήματος από όσο ξέρει αυτή η έκδοση
+    (θα έσπαγε η εφαρμογή) ή χωρίς πίνακα εκδόσεων σχήματος."""
+    import sqlite3
+    conn = sqlite3.connect(os.path.abspath(path))
+    try:
+        v = conn.execute('SELECT MAX(version) FROM tbl_schema_version').fetchone()[0]
+    except sqlite3.Error:
+        return 'δεν έχει πίνακα εκδόσεων σχήματος (tbl_schema_version).'
+    finally:
+        conn.close()
+    if v is not None and v > database.CURRENT_SCHEMA_VERSION:
+        return (f'η βάση είναι σχήματος v{v}, νεότερου από αυτό που ξέρει αυτή η έκδοση της εφαρμογής '
+                f'(v{database.CURRENT_SCHEMA_VERSION}) — ενημέρωσε την εφαρμογή.')
+    return None
+
+
+# Προστασία κενής/αποκομμένης βάσης στο dbsync (κοινός κώδικας — οι ρυθμίσεις ανά εφαρμογή μπαίνουν εδώ)
+dbsync.GUARD_TABLES = ('tbl_invoices', 'tbl_invoice_items', 'tbl_suppliers')
+dbsync.SCHEMA_CHECK = _schema_check
 
 # Δικαίωμα καταχώρησης: όταν ο υπολογιστής ΔΕΝ το έχει (μόνο προβολή) επιτρέπονται μόνο οι εντολές
 # ανάγνωσης και όσες δεν αγγίζουν τη βάση. Fail-closed: κάθε εντολή που δεν αναγνωρίζεται ως
@@ -54,7 +77,7 @@ _READ_PREFIXES = ('get_', 'list_', 'find_', 'search_', 'preview_', 'parse_')
 _ALWAYS_ALLOWED = {
     # lease / presence
     'whoami', 'send_heartbeat', 'list_presence', 'get_presence_status',
-    'lease_tick', 'lease_status', 'lease_acquire', 'lease_takeover', 'lease_release', 'sync_load',
+    'lease_tick', 'lease_status', 'lease_acquire', 'lease_takeover', 'lease_release', 'sync_load', 'sync_push_force',
     # δεν γράφουν στη βάση: εξαγωγές/αναφορές σε αρχείο, ρυθμίσεις backup του PC
     'generate_efk_report', 'expvault_export_preview',
     'save_backup_config', 'set_backup_enabled', 'delete_remote', 'run_pdf_archive_now',
@@ -228,7 +251,10 @@ def handle(cmd, payload):
         return lease.release()
 
     if cmd == 'sync_load':
-        return lease.load_newer()
+        return lease.load_newer(force=bool(payload.get('force')))
+
+    if cmd == 'sync_push_force':
+        return lease.force_push()
 
     # ── ΕΙΣΑΓΩΓΗ ──────────────────────────────────────────────────────────────
     if cmd == 'import_staging_file':

@@ -166,7 +166,7 @@ const ALLOWED_PYTHON_COMMANDS = new Set([
   'list_open_bulk_pools', 'list_allocations', 'add_allocation', 'close_bulk_pool', 'delete_bulk_pool',
   'update_allocation', 'delete_allocation', 'merge_bulk_pools',
   'send_heartbeat', 'list_presence', 'get_presence_status', 'whoami',
-  'lease_status', 'lease_tick', 'lease_acquire', 'lease_takeover', 'lease_release', 'sync_load',
+  'lease_status', 'lease_tick', 'lease_acquire', 'lease_takeover', 'lease_release', 'sync_load', 'sync_push_force',
 ]);
 
 // Heartbeat + ανανέωση του δικαιώματος καταχώρησης (lease) στον ίδιο κύκλο — ίδιο με το ExpVault+.

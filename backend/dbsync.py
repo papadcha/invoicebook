@@ -1,6 +1,8 @@
 # ═══ ΑΝΤΙΓΡΑΦΟ από το ExpVault+ branch v3, commit d83bed5 (backend/dbsync.py) ═══
 # ΚΟΙΝΟΣ ΚΩΔΙΚΑΣ: κάθε αλλαγή εδώ ΠΡΕΠΕΙ να περνά και στο ExpVault+ (και αντίστροφα) — βλ. CLAUDE.md.
 # Διαφορές από το πρωτότυπο: όνομα αρχείων invoicebook_*· αφαιρέθηκαν οι κλήσεις backup._restore_adeies/_backup_adeies (αντίγραφα αδειών: μόνο ExpVault+).
+# + 2026-12-15: ΠΡΟΣΤΑΣΙΑ ΚΕΝΗΣ/ΑΠΟΚΟΜΜΕΝΗΣ ΒΑΣΗΣ (GUARD_TABLES, SCHEMA_CHECK, _guard) — ΔΕΝ υπάρχει ακόμα στο ExpVault+ v3: να περαστεί.
+#   Το αρχείο δεν περιέχει τίποτα ειδικό για μία εφαρμογή: οι πίνακες/ο έλεγχος σχήματος ορίζονται από το bridge.py της καθεμιάς.
 """
 dbsync.py — συγχρονισμός της βάσης μέσω φακέλου NAS (ένας γράφων τη φορά, βλ. lease.py).
 
@@ -28,6 +30,14 @@ from pathlib import Path
 import backup
 import presence
 
+# ── Προστασία κενής/αποκομμένης βάσης (12 στο TODO.md) ─────────────────────────
+# Ορίζονται από το bridge.py της εφαρμογής (όχι εδώ, για να μένει το αρχείο κοινό):
+#   GUARD_TABLES: πίνακες των οποίων το πλήθος γραμμών δεν πρέπει να «πέσει» (π.χ. ('tbl_invoices',))
+#   SCHEMA_CHECK: callable(path) -> None | μήνυμα σφάλματος (π.χ. «βάση νεότερης έκδοσης από την εφαρμογή»)
+GUARD_TABLES = ()
+SCHEMA_CHECK = None
+GUARD_MIN_RATIO = 0.8     # η νέα βάση πρέπει να έχει ≥ 80% των γραμμών της βάσης που θα αντικαταστήσει
+GUARD_MIN_BASE = 10       # κάτω από 10 γραμμές στη βάση αναφοράς δεν εφαρμόζεται ο λόγος (μόνο «όχι κενή»)
 SYNC_SUBDIR = 'sync'
 DB_FILE = 'invoicebook_current.db'
 STATE_FILE = 'state.json'
@@ -100,6 +110,62 @@ def _best_remote():
     return best_d, best_s, reads
 
 
+def _counts(path: str) -> dict:
+    """{πίνακας: πλήθος γραμμών | None αν ο πίνακας λείπει} για τους GUARD_TABLES· άνοιγμα μόνο ανάγνωσης."""
+    out = {}
+    uri = Path(path).resolve().as_uri() + '?mode=ro'
+    conn = sqlite3.connect(uri, uri=True)
+    try:
+        for t in GUARD_TABLES:
+            try:
+                out[t] = conn.execute(f'SELECT COUNT(*) FROM "{t}"').fetchone()[0]
+            except sqlite3.Error:
+                out[t] = None
+    finally:
+        conn.close()
+    return out
+
+
+def _guard(new_path: str, ref_counts: dict, what: str):
+    """Έλεγχος περιεχομένου ΠΡΙΝ αντικατασταθεί/ανέβει βάση. Επιστρέφει None αν είναι εντάξει,
+    αλλιώς μήνυμα σφάλματος. ref_counts: πλήθη της βάσης που θα αντικατασταθεί (ή None = καμία αναφορά).
+      • κατεστραμμένο αρχείο (quick_check) ή νεότερο/ασύμβατο σχήμα (SCHEMA_CHECK) → απόρριψη·
+      • λείπει πίνακας από τους GUARD_TABLES → απόρριψη·
+      • κενή ενώ η αναφορά έχει γραμμές, ή < GUARD_MIN_RATIO της αναφοράς → απόρριψη."""
+    try:
+        conn = sqlite3.connect(Path(new_path).resolve().as_uri() + '?mode=ro', uri=True)
+        try:
+            qc = conn.execute('PRAGMA quick_check').fetchone()[0]
+        finally:
+            conn.close()
+    except sqlite3.Error as e:
+        return f'{what}: δεν διαβάζεται ως βάση ({e}).'
+    if qc != 'ok':
+        return f'{what}: αποτυχία ελέγχου ακεραιότητας ({qc}).'
+    if SCHEMA_CHECK:
+        err = SCHEMA_CHECK(new_path)
+        if err:
+            return f'{what}: {err}'
+    if not GUARD_TABLES:
+        return None
+    new = _counts(new_path)
+    for t, n in new.items():
+        if n is None:
+            return f'{what}: λείπει ο πίνακας «{t}» — δεν μοιάζει με βάση της εφαρμογής.'
+    if not ref_counts:
+        return None
+    for t, n in new.items():
+        ref = ref_counts.get(t)
+        if not ref:
+            continue
+        if n == 0:
+            return f'{what}: ο πίνακας «{t}» είναι κενός ενώ η βάση που θα αντικατασταθεί έχει {ref} γραμμές.'
+        if ref >= GUARD_MIN_BASE and n < ref * GUARD_MIN_RATIO:
+            return (f'{what}: ο πίνακας «{t}» έχει {n} γραμμές έναντι {ref} στη βάση που θα αντικατασταθεί '
+                    f'(λιγότερο από {int(GUARD_MIN_RATIO * 100)}%).')
+    return None
+
+
 def _snapshot(dest_path: str):
     """Συνεπές αντίγραφο της βάσης (sqlite backup API) — ασφαλές ακόμα κι αν γράφεται εκείνη τη στιγμή."""
     src = sqlite3.connect(str(backup.DB_PATH))
@@ -135,9 +201,11 @@ def check() -> dict:
     return {'status': 'in_sync', 'dirty': dirty, 'pending': dirty, **info}
 
 
-def pull() -> dict:
+def pull(force: bool = False) -> dict:
     """Φορτώνει τη νεότερη βάση από τον NAS. Η τρέχουσα τοπική κρατιέται ΠΑΝΤΑ ως
-    invoicebook_presync_<ώρα>.db (στο φάκελο δεδομένων) — δεν γίνεται συγχώνευση."""
+    invoicebook_presync_<ώρα>.db (στο φάκελο δεδομένων) — δεν γίνεται συγχώνευση.
+    Πριν την αντικατάσταση ελέγχεται το περιεχόμενο (_guard)· force=True (ρητή επιλογή χειριστή) το παρακάμπτει
+    ΜΟΝΟ για τον έλεγχο πλήθους — όχι για κατεστραμμένο αρχείο."""
     best_d, best_s, _ = _best_remote()
     if best_d is None or best_s is None:
         return {'ok': False, 'error': 'Δεν βρέθηκε βάση στον NAS.'}
@@ -150,6 +218,10 @@ def pull() -> dict:
         ok, err = backup._validate_sqlite_file(tmp)
         if not ok:
             return {'ok': False, 'error': err}
+        local_counts = _counts(str(backup.DB_PATH)) if (GUARD_TABLES and Path(backup.DB_PATH).exists()) else None
+        gerr = _guard(tmp, None if force else local_counts, 'Η βάση του NAS δεν φορτώθηκε')
+        if gerr:
+            return {'ok': False, 'error': gerr, 'guard': True}
         saved = None
         if Path(backup.DB_PATH).exists():
             ts = datetime.now().strftime(backup.TIMESTAMP_FMT)
@@ -171,7 +243,7 @@ def pull() -> dict:
                 pass
 
 
-def push() -> dict:
+def push(force: bool = False) -> dict:
     """Ανεβάζει την τοπική βάση σε όλους τους φακέλους NAS που απαντούν. ΜΟΝΟ για τον κάτοχο του
     δικαιώματος (το ελέγχει ο καλών)· αρνείται αν υπάρχει νεότερη βάση στον NAS."""
     st = check()
@@ -194,6 +266,13 @@ def push() -> dict:
             tmp = t.name
         _snapshot(tmp)
         size = os.path.getsize(tmp)
+        # Προστασία: δεν ανεβαίνει βάση κενή/αποκομμένη έναντι αυτής που ήδη υπάρχει στον NAS
+        # (τα πλήθη της προηγούμενης έκδοσης είναι στο state.json — δεν διαβάζεται η απομακρυσμένη βάση).
+        _bd, _bs, _ = _best_remote()
+        gerr = _guard(tmp, None if force else (_bs or {}).get('counts'), 'Η τοπική βάση δεν ανέβηκε')
+        if gerr:
+            return {'ok': False, 'error': gerr, 'guard': True}
+        counts = _counts(tmp) if GUARD_TABLES else {}
         for d in _folder_dests():
             r = _read_remote(d)
             if not r['ok']:
@@ -209,7 +288,8 @@ def push() -> dict:
                 with open(stmp, 'w', encoding='utf-8') as fh:
                     json.dump({'version': version,
                                'uploaded': datetime.now(timezone.utc).isoformat(timespec='seconds'),
-                               'by': f"{ident['user']} ({ident['computer']})", 'db_size': size}, fh,
+                               'by': f"{ident['user']} ({ident['computer']})", 'db_size': size,
+                               'counts': counts}, fh,
                               ensure_ascii=False)
                 os.replace(stmp, sd / STATE_FILE)
                 uploaded += 1

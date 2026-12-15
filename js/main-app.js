@@ -1,7 +1,7 @@
 'use strict';
 
 import { escapeHtml } from './utils.js';
-import { refreshLeaseBanner, leaseAcquire, leaseTakeover, syncLoad } from './lease.js';
+import { refreshLeaseBanner, leaseAcquire, leaseTakeover, syncLoad, syncPushForce } from './lease.js';
 
 // ============================================================
 // GLOBAL STATE
@@ -168,7 +168,7 @@ startup();
 
 // Δικαίωμα καταχώρησης: ένδειξη «μόνο προβολή» + κουμπιά (js/lease.js). Το polling διαβάζει την
 // τελευταία γνωστή κατάσταση χωρίς I/O στον NAS· η ανανέωση τρέχει στη main διεργασία κάθε ~90″.
-Object.assign(window, { leaseAcquire, leaseTakeover, syncLoad });
+Object.assign(window, { leaseAcquire, leaseTakeover, syncLoad, syncPushForce });
 refreshLeaseBanner();
 setInterval(refreshLeaseBanner, 5000);
 
