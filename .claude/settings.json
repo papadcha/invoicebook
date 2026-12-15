@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python scripts/warn-shared-code.py"
+            "command": "python -c \"import os,runpy;runpy.run_path(os.path.join(os.environ.get('CLAUDE_PROJECT_DIR','.'),'scripts','warn-shared-code.py'),run_name='__main__')\""
           }
         ]
       }

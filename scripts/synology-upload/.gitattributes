@@ -1,0 +1,2 @@
+# Τα scripts τρέχουν στο DSM (Linux): πάντα LF, ποτέ CRLF.
+*.sh text eol=lf
