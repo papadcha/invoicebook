@@ -6,6 +6,7 @@ contextBridge.exposeInMainWorld('api', {
   pickPdfFile:    ()               => ipcRenderer.invoke('open-pdf-dialog'),
   openImportPdfs: ()               => ipcRenderer.invoke('open-import-pdfs-dialog'),
   saveJsonFile:   (defaultName)    => ipcRenderer.invoke('save-json-dialog', defaultName),
+  openJsonFile:   ()               => ipcRenderer.invoke('open-json-dialog'),
   openStoredFile: (filename)       => ipcRenderer.invoke('open-stored-file', filename),
   openLocalFile:  (filePath)       => ipcRenderer.invoke('open-local-file', filePath),
   openDir:        ()               => ipcRenderer.invoke('open-dir-dialog'),

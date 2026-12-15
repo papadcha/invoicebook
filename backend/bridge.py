@@ -88,6 +88,7 @@ _ALWAYS_ALLOWED = {
     # δεν γράφουν στη βάση: εξαγωγές/αναφορές σε αρχείο, ρυθμίσεις backup του PC
     'generate_efk_report', 'expvault_export_preview',
     'save_backup_config', 'set_backup_enabled', 'delete_remote', 'run_pdf_archive_now',
+    'export_backup_config', 'apply_backup_config_import', 'set_close_backup_folders_only',   # μόνο τοπικό backup_config.json
     # run_backup: το χειροκίνητο backup επιτρέπεται και σε αναγνώστη (το backup-on-close του αναγνώστη παραλείπεται από το main.js)
     'run_backup',
 }
@@ -495,6 +496,18 @@ def handle(cmd, payload):
 
     if cmd == 'run_backup':
         return backup.run_all_backups(payload.get('reason'), folders_only=bool(payload.get('folders_only')))
+
+    if cmd == 'export_backup_config':
+        return backup.export_config(payload['path'])
+
+    if cmd == 'preview_backup_config_import':
+        return backup.preview_config_import(payload['path'])
+
+    if cmd == 'apply_backup_config_import':
+        return backup.apply_config_import(payload['path'], payload.get('selected_paths') or [], payload.get('apply_settings', True))
+
+    if cmd == 'set_close_backup_folders_only':
+        return backup.set_close_backup_folders_only(bool(payload.get('enabled')))
 
     if cmd == 'save_backup_config':
         return backup.save_config(payload.get('paths') or [], payload.get('max_keep', 20))

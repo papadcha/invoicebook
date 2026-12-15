@@ -35,6 +35,25 @@
 </div>
 
 <div class="card">
+  <div class="card-title">Ρυθμίσεις Backup — Εξαγωγή / Εισαγωγή</div>
+  <p class="muted-sm">
+    Οι προορισμοί και οι ρυθμίσεις backup είναι ανά υπολογιστή. Για να στήσεις ένα άλλο PC χωρίς να τα ξαναγράψεις,
+    εξάγεις ένα μικρό αρχείο εδώ και το εισάγεις εκεί. Το αρχείο ΔΕΝ περιέχει κωδικούς ή tokens (μόνο διαδρομές,
+    ονόματα remotes και ρυθμίσεις)· στην εισαγωγή ελέγχεται κάθε προορισμός, επιλέγεις ποιους θα κρατήσεις και το
+    τρέχον αρχείο ρυθμίσεων αντιγράφεται πριν αλλάξει.
+  </p>
+  <div style="display:flex; align-items:center; gap:8px; margin-bottom:16px;">
+    <input type="checkbox" id="bk-folders-only" style="width:auto; cursor:pointer;">
+    <label for="bk-folders-only" style="margin:0; cursor:pointer;">Το backup στο κλείσιμο να γράφει ΜΟΝΟ σε φακέλους/NAS (όχι cloud — το cloud το αναλαμβάνει το Synology)</label>
+  </div>
+  <div class="form-actions">
+    <button type="button" class="btn btn-outline" id="bk-cfg-export-btn">📤 Εξαγωγή ρυθμίσεων…</button>
+    <button type="button" class="btn btn-outline" id="bk-cfg-import-btn">📥 Εισαγωγή ρυθμίσεων…</button>
+  </div>
+  <div id="bk-cfg-import-panel" style="display:none; margin-top:16px;"></div>
+</div>
+
+<div class="card">
   <div class="card-title">Χειροκίνητα Αντίγραφα πριν από Edits (.bak-*)</div>
   <p class="muted-sm">
     Ξεχωριστό από το αυτόματο backup παραπάνω — αυτά δημιουργούνται χειροκίνητα

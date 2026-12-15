@@ -168,6 +168,7 @@ const ALLOWED_PYTHON_COMMANDS = new Set([
   'send_heartbeat', 'list_presence', 'get_presence_status', 'whoami',
   'lease_status', 'lease_tick', 'lease_acquire', 'lease_takeover', 'lease_release', 'sync_load', 'sync_push_force',
   'lease_request_takeover', 'lease_poll', 'lease_close_prepare',
+  'export_backup_config', 'preview_backup_config_import', 'apply_backup_config_import', 'set_close_backup_folders_only',
 ]);
 
 // Heartbeat + ανανέωση του δικαιώματος καταχώρησης (lease) στον ίδιο κύκλο — ίδιο με το ExpVault+.
@@ -213,6 +214,14 @@ function setupIPC() {
   ipcMain.handle('open-import-dialog', async () => {
     const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow, {
       filters: [{ name: 'CSV/JSON', extensions: ['csv', 'json'] }],
+      properties: ['openFile'],
+    });
+    return canceled ? null : filePaths[0];
+  });
+
+  ipcMain.handle('open-json-dialog', async () => {
+    const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow, {
+      filters: [{ name: 'JSON', extensions: ['json'] }],
       properties: ['openFile'],
     });
     return canceled ? null : filePaths[0];

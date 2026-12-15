@@ -144,6 +144,124 @@ def save_config(paths: list, max_keep: int = 20):
     return cfg
 
 
+# ── Εξαγωγή / εισαγωγή ρυθμίσεων backup (ανά PC) ─────────────────────────────
+# Το backup_config.json είναι ανά μηχάνημα (διαδρομές UNC, ρυθμίσεις). Για να στηθεί ένα νέο PC χωρίς να
+# ξαναγράφονται όλα, εξάγεται ένα μικρό αρχείο JSON ΧΩΡΙΣ μυστικά (μόνο διαδρομές/ονόματα remotes και
+# ρυθμίσεις — τα tokens του rclone ζουν στο rclone.conf και ΔΕΝ εξάγονται ποτέ) και στο άλλο PC η εισαγωγή
+# ελέγχει κάθε προορισμό, ο χρήστης διαλέγει ποιους θα κρατήσει και το τρέχον αρχείο αντιγράφεται πριν γραφτεί.
+CONFIG_EXPORT_FORMAT = 'invoicebook-backup-config'
+CONFIG_EXPORT_VERSION = 1
+CONFIG_BACKUP_KEEP = 10
+
+
+def set_close_backup_folders_only(flag: bool) -> dict:
+    """Το backup στο κλείσιμο γράφει ΜΟΝΟ σε φακέλους/NAS (το cloud το αναλαμβάνει το Synology)."""
+    cfg = _load()
+    cfg['close_backup_folders_only'] = bool(flag)
+    _save(cfg)
+    return cfg
+
+
+def export_config(path: str) -> dict:
+    cfg = _load()
+    data = {
+        'format': CONFIG_EXPORT_FORMAT,
+        'version': CONFIG_EXPORT_VERSION,
+        'exported_at': datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
+        'exported_from': socket.gethostname(),
+        'paths': [p for p in cfg.get('paths', []) if p],
+        'max_keep': cfg.get('max_keep', 20),
+        'enabled': cfg.get('enabled', True) is not False,
+        'close_backup_folders_only': cfg.get('close_backup_folders_only') is True,
+    }
+    tmp = str(path) + '.tmp'
+    with open(tmp, 'w', encoding='utf-8') as fh:
+        json.dump(data, fh, ensure_ascii=False, indent=2)
+    os.replace(tmp, path)
+    return {'ok': True, 'path': str(path), 'paths': len(data['paths'])}
+
+
+def _read_config_export(path: str) -> dict:
+    """Διαβάζει και καθαρίζει ένα αρχείο εξαγωγής· ValueError με ελληνικό μήνυμα αν δεν είναι έγκυρο."""
+    try:
+        with open(path, 'r', encoding='utf-8') as fh:
+            data = json.load(fh)
+    except Exception as e:
+        raise ValueError(f'Το αρχείο δεν διαβάζεται ως JSON: {e}')
+    if not isinstance(data, dict) or data.get('format') != CONFIG_EXPORT_FORMAT:
+        raise ValueError('Το αρχείο δεν είναι εξαγωγή ρυθμίσεων backup του InvoiceBook.')
+    if data.get('version') != CONFIG_EXPORT_VERSION:
+        raise ValueError(f"Μη υποστηριζόμενη έκδοση αρχείου ρυθμίσεων ({data.get('version')}).")
+    paths = []
+    for p in data.get('paths') or []:
+        if isinstance(p, str) and p.strip() and len(p) <= 500 and '\n' not in p and p.strip() not in paths:
+            paths.append(p.strip())
+    try:
+        max_keep = max(1, min(int(data.get('max_keep', 20)), 365))
+    except (TypeError, ValueError):
+        max_keep = 20
+    return {
+        'exported_at': str(data.get('exported_at') or ''), 'exported_from': str(data.get('exported_from') or ''),
+        'paths': paths, 'max_keep': max_keep, 'enabled': data.get('enabled') is not False,
+        'close_backup_folders_only': data.get('close_backup_folders_only') is True,
+    }
+
+
+def _check_destination(p: str) -> dict:
+    """Έλεγχος ενός προορισμού σε ΑΥΤΟ το PC: {'kind', 'ok', 'error'?}."""
+    if _is_rclone(p):
+        remote = p.split(':', 1)[0] + ':'
+        if remote in list_rclone_remotes():
+            return {'kind': 'rclone', 'ok': True}
+        return {'kind': 'rclone', 'ok': False,
+                'error': f'Το remote «{remote}» δεν υπάρχει σε αυτό το PC (ρύθμισέ το από τα Cloud Remotes).'}
+    err = _unreachable_error(p)
+    if err:
+        return {'kind': 'folder', 'ok': False, 'error': err}
+    if not Path(p).exists():
+        return {'kind': 'folder', 'ok': False, 'error': 'Ο φάκελος δεν βρέθηκε (δεν είναι προσβάσιμος ή δεν υπάρχει ακόμα).'}
+    return {'kind': 'folder', 'ok': True}
+
+
+def preview_config_import(path: str) -> dict:
+    data = _read_config_export(path)
+    return {
+        'ok': True,
+        'file': {'exported_at': data['exported_at'], 'exported_from': data['exported_from']},
+        'settings': {k: data[k] for k in ('max_keep', 'enabled', 'close_backup_folders_only')},
+        'paths': [{'path': p, **_check_destination(p)} for p in data['paths']],
+        'current': {k: v for k, v in _load().items() if k in ('paths', 'max_keep', 'enabled', 'close_backup_folders_only')},
+    }
+
+
+def apply_config_import(path: str, selected_paths: list, apply_settings: bool = True) -> dict:
+    """Εφαρμόζει την εισαγωγή: ΜΟΝΟ οι διαδρομές που υπάρχουν στο αρχείο ΚΑΙ επέλεξε ο χρήστης (το αρχείο ξαναδιαβάζεται,
+    δεν εμπιστευόμαστε το UI). Πριν γραφτεί, το τρέχον backup_config.json αντιγράφεται (κρατιούνται τα τελευταία 10)."""
+    data = _read_config_export(path)
+    chosen = [p for p in (selected_paths or []) if p in data['paths']]
+    cur_path = _config_path()
+    saved_copy = None
+    if cur_path.exists():
+        ts = datetime.now().strftime(TIMESTAMP_FMT)
+        saved_copy = cur_path.with_name(f'{cur_path.name}.bak-{ts}')
+        shutil.copy2(cur_path, saved_copy)
+        olds = sorted(cur_path.parent.glob(f'{cur_path.name}.bak-*'), key=lambda f: f.name)
+        for f in olds[:-CONFIG_BACKUP_KEEP]:
+            try:
+                f.unlink()
+            except OSError:
+                pass
+    cfg = _load()
+    cfg['paths'] = chosen
+    cfg['dest_state'] = {k: v for k, v in (cfg.get('dest_state') or {}).items() if k in chosen}
+    if apply_settings:
+        cfg['max_keep'] = data['max_keep']
+        cfg['enabled'] = data['enabled']
+        cfg['close_backup_folders_only'] = data['close_backup_folders_only']
+    _save(cfg)
+    return {'ok': True, 'saved_copy': saved_copy.name if saved_copy else None, 'paths': len(chosen), 'config': cfg}
+
+
 def list_rclone_remotes() -> list:
     try:
         r = subprocess.run([RCLONE_BIN, 'listremotes'], capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=10)

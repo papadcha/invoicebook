@@ -311,12 +311,90 @@ document.getElementById('bk-enabled').addEventListener('change', async (e) => {
   }
 });
 
+// ── ΕΞΑΓΩΓΗ / ΕΙΣΑΓΩΓΗ ΡΥΘΜΙΣΕΩΝ BACKUP ───────────────────────────────────────
+// Βλ. backend/backup.py (export_config / preview_config_import / apply_config_import). Χωρίς μυστικά στο αρχείο.
+
+document.getElementById('bk-folders-only').addEventListener('change', async (e) => {
+  const enabled = e.target.checked;
+  try {
+    await pyCallStrict('set_close_backup_folders_only', { enabled });
+    App.toast(enabled ? 'Το backup στο κλείσιμο γράφει μόνο σε φακέλους/NAS' : 'Το backup στο κλείσιμο γράφει σε όλους τους προορισμούς', 'ok');
+  } catch (err) {
+    e.target.checked = !enabled;
+    App.toast('Σφάλμα: ' + err.message, 'fail');
+  }
+});
+
+document.getElementById('bk-cfg-export-btn').addEventListener('click', async () => {
+  const path = await window.api.saveJsonFile('invoicebook-backup-config.json');
+  if (!path) return;
+  try {
+    const r = await pyCallStrict('export_backup_config', { path });
+    App.toast(`Εξαγωγή ολοκληρώθηκε (${r.paths} προορισμοί)`, 'ok');
+  } catch (err) {
+    App.toast('Σφάλμα εξαγωγής: ' + err.message, 'fail');
+  }
+});
+
+document.getElementById('bk-cfg-import-btn').addEventListener('click', async () => {
+  const panel = document.getElementById('bk-cfg-import-panel');
+  const path = await window.api.openJsonFile();
+  if (!path) return;
+  let prev;
+  try {
+    prev = await pyCallStrict('preview_backup_config_import', { path });
+  } catch (err) {
+    App.toast('Σφάλμα: ' + err.message, 'fail');
+    return;
+  }
+  const rows = prev.paths.map((p, i) => `
+    <div style="display:flex; align-items:flex-start; gap:8px; margin-bottom:6px;">
+      <input type="checkbox" data-cfg-pick="${i}" ${p.ok ? 'checked' : ''} style="width:auto; margin-top:3px;">
+      <div style="flex:1; min-width:0;">
+        <div>${p.ok ? '✅' : '⚠️'} <code>${escapeHtml(p.path)}</code> <span class="muted-sm">(${p.kind === 'rclone' ? 'cloud' : 'φάκελος/NAS'})</span></div>
+        ${p.error ? `<div class="muted-sm" style="color:#a16207;">${escapeHtml(p.error)}</div>` : ''}
+      </div>
+    </div>`).join('') || '<p class="muted-sm">Το αρχείο δεν περιέχει προορισμούς.</p>';
+  const st = prev.settings;
+  panel.innerHTML = `
+    <div style="border:1px solid var(--border); border-radius:8px; padding:14px;">
+      <div style="font-weight:600; margin-bottom:8px;">Εισαγωγή από ${escapeHtml(prev.file.exported_from || '—')} (${escapeHtml(prev.file.exported_at || '—')})</div>
+      <div class="muted-sm" style="margin-bottom:8px;">Διάλεξε ποιους προορισμούς θα κρατήσεις — οι τωρινοί προορισμοί <b>αντικαθίστανται</b> από την επιλογή σου.</div>
+      ${rows}
+      <div style="display:flex; align-items:center; gap:8px; margin:12px 0;">
+        <input type="checkbox" id="bk-cfg-apply-settings" checked style="width:auto;">
+        <label for="bk-cfg-apply-settings" style="margin:0;">Εφαρμογή και των ρυθμίσεων: αντίγραφα ανά προορισμό ${st.max_keep}, backup-on-close ${st.enabled ? 'ενεργό' : 'ανενεργό'}, μόνο φάκελοι/NAS στο κλείσιμο: ${st.close_backup_folders_only ? 'ναι' : 'όχι'}</label>
+      </div>
+      <div class="form-actions">
+        <button type="button" class="btn btn-primary btn-sm" id="bk-cfg-apply-btn">Εφαρμογή</button>
+        <button type="button" class="btn btn-outline btn-sm" id="bk-cfg-cancel-btn">Άκυρο</button>
+      </div>
+    </div>`;
+  panel.style.display = '';
+  document.getElementById('bk-cfg-cancel-btn').addEventListener('click', () => { panel.style.display = 'none'; panel.innerHTML = ''; });
+  document.getElementById('bk-cfg-apply-btn').addEventListener('click', async () => {
+    const selected = [...panel.querySelectorAll('[data-cfg-pick]')]
+      .filter(c => c.checked).map(c => prev.paths[Number(c.dataset.cfgPick)].path);
+    const applySettings = document.getElementById('bk-cfg-apply-settings').checked;
+    try {
+      const r = await pyCallStrict('apply_backup_config_import', { path, selected_paths: selected, apply_settings: applySettings });
+      panel.style.display = 'none'; panel.innerHTML = '';
+      App.toast(`Εισαγωγή ολοκληρώθηκε (${r.paths} προορισμοί)${r.saved_copy ? ' — το προηγούμενο αρχείο κρατήθηκε ως ' + r.saved_copy : ''}`, 'ok');
+      await loadBackupSettings();
+    } catch (err) {
+      App.toast('Σφάλμα εισαγωγής: ' + err.message, 'fail');
+    }
+  });
+});
+
+
 async function loadBackupSettings() {
   const cfg = await pyCall('get_backup_config') || { paths: [], max_keep: 20 };
   currentPaths = cfg.paths || [];
   document.getElementById('bk-maxkeep').value = cfg.max_keep ?? 20;
   document.getElementById('bk-maxkeep-label').textContent = cfg.max_keep ?? 20;
   renderEnabledState(cfg.enabled);
+  document.getElementById('bk-folders-only').checked = cfg.close_backup_folders_only === true;
   renderPathsList();
   renderLastStatus(cfg);
   await renderRemotesTable();
