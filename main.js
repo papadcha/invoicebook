@@ -165,7 +165,24 @@ const ALLOWED_PYTHON_COMMANDS = new Set([
   'list_manual_snapshots', 'prune_manual_snapshots',
   'list_open_bulk_pools', 'list_allocations', 'add_allocation', 'close_bulk_pool', 'delete_bulk_pool',
   'update_allocation', 'delete_allocation', 'merge_bulk_pools',
+  'send_heartbeat', 'list_presence', 'get_presence_status', 'whoami',
+  'lease_status', 'lease_tick', 'lease_acquire', 'lease_takeover', 'lease_release', 'sync_load',
 ]);
+
+// Heartbeat + ανανέωση του δικαιώματος καταχώρησης (lease) στον ίδιο κύκλο — ίδιο με το ExpVault+.
+// Το lease δεν λήγει από καθυστέρηση του δικτύου μέσα στο TTL (300″)· ο κάτοχος το κρατά μέχρι
+// κλείσιμο ή παράδοση (βλ. TODO.md «ΑΠΟΦΑΣΗ ΣΧΕΔΙΑΣΜΟΥ»).
+const PRESENCE_INTERVAL_MS = 90 * 1000;
+let presenceInterval = null;
+
+function startPresenceHeartbeat() {
+  const sendOnce = () => callPython('send_heartbeat')
+    .catch(e => console.error('[Presence] heartbeat απέτυχε:', e.message))
+    .then(() => callPython('lease_tick'))
+    .catch(e => console.error('[Lease] ανανέωση απέτυχε:', e.message));
+  sendOnce();
+  presenceInterval = setInterval(sendOnce, PRESENCE_INTERVAL_MS);
+}
 
 function setupIPC() {
   ipcMain.handle('python', async (event, cmd, payload) => {
@@ -323,6 +340,12 @@ function createWindow() {
         await new Promise(r => setTimeout(r, 900));
       }
 
+      // Άφημα του δικαιώματος καταχώρησης (μετά το backup), ώστε να μπορεί να πάρει άλλος αμέσως.
+      // Το release ανεβάζει πρώτα τη βάση αν υπάρχουν αλλαγές και δεν υπάρχει σύγκρουση.
+      try { await callPython('lease_release'); } catch (err) {
+        console.error('[Lease] release απέτυχε:', err.message);
+      }
+
       _closeInProgress = true;
       mainWindow.close();
     })();
@@ -343,9 +366,11 @@ app.whenReady().then(() => {
   setupIPC();
   startBridge();
   createWindow();
+  startPresenceHeartbeat();
 });
 
 app.on('window-all-closed', () => {
+  if (presenceInterval) clearInterval(presenceInterval);
   if (pythonProcess) {
     pythonProcess.stdin.end();
     pythonProcess.kill('SIGTERM');

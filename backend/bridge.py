@@ -42,6 +42,43 @@ backup.DB_PATH = DB_PATH
 backup.PDF_STORE_DIR = database.PDF_STORE_DIR
 backup.DATA_DIR = os.path.dirname(DB_PATH)
 
+# presence/lease/dbsync: ΑΝΤΙΓΡΑΦΟ από το ExpVault+ (βλ. CLAUDE.md). ΠΡΕΠΕΙ να γίνουν import ΜΕΤΑ τον
+# ορισμό του backup.DB_PATH — το dbsync διαβάζει το backup.DB_PATH κατά το import.
+import presence
+import lease
+
+# Δικαίωμα καταχώρησης: όταν ο υπολογιστής ΔΕΝ το έχει (μόνο προβολή) επιτρέπονται μόνο οι εντολές
+# ανάγνωσης και όσες δεν αγγίζουν τη βάση. Fail-closed: κάθε εντολή που δεν αναγνωρίζεται ως
+# ανάγνωση απορρίπτεται, ώστε μια νέα εντολή εγγραφής να μην παρακάμπτει σιωπηλά τον έλεγχο.
+_READ_PREFIXES = ('get_', 'list_', 'find_', 'search_', 'preview_', 'parse_')
+_ALWAYS_ALLOWED = {
+    # lease / presence
+    'whoami', 'send_heartbeat', 'list_presence', 'get_presence_status',
+    'lease_tick', 'lease_status', 'lease_acquire', 'lease_takeover', 'lease_release', 'sync_load',
+    # δεν γράφουν στη βάση: εξαγωγές/αναφορές σε αρχείο, ρυθμίσεις backup του PC
+    'generate_efk_report', 'expvault_export_preview',
+    'save_backup_config', 'set_backup_enabled', 'delete_remote', 'run_pdf_archive_now',
+    # ΠΡΟΣΩΡΙΝΟ (Φάση 3 αλλάζει τη σειρά κλεισίματος): το backup-on-close τρέχει και σε αναγνώστη
+    'run_backup',
+}
+# Ρητά ΜΠΛΟΚΑΡΙΖΟΝΤΑΙ (γράφουν στη βάση): expvault_export_write / expvault_import_receipt_load
+# (καταγράφουν εξαγωγές), restore_backup, restore_pdf_store, κάθε add_/update_/delete_/merge_/confirm_/...
+
+
+def _blocked_in_view_only(cmd):
+    if cmd in _ALWAYS_ALLOWED or cmd.startswith(_READ_PREFIXES):
+        return False
+    return not lease.can_write()
+
+
+def _view_only_message():
+    st = lease.get_status()
+    if st['mode'] == 'other' and st['holder']:
+        return f"Μόνο προβολή — το δικαίωμα καταχώρησης το έχει ο {st['holder']}. Η αλλαγή δεν έγινε."
+    if st['mode'] == 'unknown':
+        return 'Μόνο προβολή — κανένας προορισμός (NAS/cloud) δεν απαντά και δεν μπορώ να επαληθεύσω ότι δεν γράφει άλλος. Η αλλαγή δεν έγινε.'
+    return 'Μόνο προβολή — δεν έχεις το δικαίωμα καταχώρησης. Η αλλαγή δεν έγινε.'
+
 
 def _int_id(payload, key='id'):
     try:
@@ -124,6 +161,8 @@ def _parse_import_file(file_path):
 
 def handle(cmd, payload):
     payload = payload or {}
+    if _blocked_in_view_only(cmd):
+        raise ValueError(_view_only_message())
 
     # ── ΠΡΟΜΗΘΕΥΤΕΣ ──────────────────────────────────────────────────────────
     if cmd == 'get_suppliers':
@@ -159,6 +198,37 @@ def handle(cmd, payload):
     if cmd == 'attach_pdf':
         stored_name = database.attach_pdf(_int_id(payload), payload['source_path'])
         return {'source_pdf_filename': stored_name}
+
+    # ── PRESENCE / ΔΙΚΑΙΩΜΑ ΚΑΤΑΧΩΡΗΣΗΣ (lease) ────────────────────────────────
+    if cmd == 'send_heartbeat':
+        return presence.send_heartbeat()
+
+    if cmd == 'list_presence':
+        return presence.list_presence()
+
+    if cmd == 'get_presence_status':
+        return presence.get_presence_status()
+
+    if cmd == 'whoami':
+        return presence.whoami()
+
+    if cmd == 'lease_status':
+        return lease.get_status()
+
+    if cmd == 'lease_tick':
+        return lease.tick()
+
+    if cmd == 'lease_acquire':
+        return lease.acquire()
+
+    if cmd == 'lease_takeover':
+        return lease.takeover()
+
+    if cmd == 'lease_release':
+        return lease.release()
+
+    if cmd == 'sync_load':
+        return lease.load_newer()
 
     # ── ΕΙΣΑΓΩΓΗ ──────────────────────────────────────────────────────────────
     if cmd == 'import_staging_file':
