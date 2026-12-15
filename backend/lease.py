@@ -53,6 +53,10 @@ TTL_SECONDS = 300        # χωρίς ανανέωση πάνω από αυτό 
 # μένει στον κάτοχο μέχρι κλείσιμο ή παράδοση ΑΚΟΜΑ ΚΑΙ αν χαθεί η επαφή — άλλος μπορεί να το πάρει ΜΟΝΟ με ρητό αίτημα
 # παράδοσης που λήγει σε HANDOVER_TIMEOUT″ και γίνεται αναγκαστική ανάληψη (ποτέ αυτόματα). Η ένδειξη «παλιό» (stale) φαίνεται στο UI.
 AUTO_EXPIRE = True
+# RELEASE_REQUIRES_UPLOAD=False (προεπιλογή, όπως το ExpVault+): το release() αφήνει το δικαίωμα ακόμα κι αν το ανέβασμα απέτυχε.
+# True (ορίζεται από το bridge, InvoiceBook): αποτυχία ανεβάσματος (ή σύγκρουση) = το δικαίωμα ΔΕΝ αφήνεται και η τοπική βάση
+# μένει «βρώμικη» — ο κάτοχος το κρατά και ξαναδοκιμάζει στον επόμενο κύκλο/άνοιγμα.
+RELEASE_REQUIRES_UPLOAD = False
 
 _TOKEN = uuid.uuid4().hex   # ξεχωριστό ανά διεργασία bridge
 _state = {'mode': None, 'lost': False, 'holder': None, 'error': None,
@@ -515,7 +519,7 @@ def _holder_step():
             continue
         if not _state['sync_block']:
             r = dbsync.push()
-            if not (r.get('ok') or r.get('skipped')):
+            if not _upload_ok(r):
                 # Η βάση δεν ανέβηκε (π.χ. προστασία/NAS): ΔΕΝ γίνεται παράδοση — ο αναλαμβάνων θα
                 # περάσει από το timeout με force και το presync.
                 _state['error'] = 'Αίτημα παράδοσης: η βάση δεν ανέβηκε — ' + str(r.get('error'))
@@ -554,16 +558,54 @@ def force_push() -> dict:
     return _public()
 
 
+def _upload_ok(r: dict) -> bool:
+    """Το αποτέλεσμα του dbsync.push() σημαίνει ότι η βάση του NAS είναι ενημερωμένη: ανέβηκε, ή ήδη συγχρονισμένη,
+    ή δεν υπάρχει φάκελος NAS για συγχρονισμό. ΟΧΙ: «skipped» επειδή ο NAS δεν απαντά (status 'unreachable')."""
+    return bool(r.get('ok')) or r.get('status') in ('in_sync', 'disabled')
+
+
+def close_prepare() -> dict:
+    """Πρώτο βήμα του κλεισίματος (βλ. main.js): ο ρόλος καθορίζει τι θα γίνει μετά.
+      'single' — δεν υπάρχουν προορισμοί: όπως πριν (backup αν ρυθμίστηκε)·
+      'viewer' — δεν κρατώ το δικαίωμα (other/free/checking): κλείσιμο ΑΜΕΣΩΣ, χωρίς backup (δεν έχω αλλαγές να σώσω)·
+      'holder' — κρατώ το δικαίωμα (ή έχω χάσει την επαφή 'unknown' με πιθανές τοπικές αλλαγές): ανεβάζει τη βάση τώρα.
+    upload: το αποτέλεσμα του ανεβάσματος· ok = η βάση του NAS είναι ενημερωμένη."""
+    if not presence._destinations():
+        return {'role': 'single', 'upload': {'ok': True}}
+    mode = _state['mode']
+    if mode not in ('mine', 'unknown'):
+        return {'role': 'viewer', 'upload': {'ok': True, 'skipped': True}}
+    if _state['sync_block']:
+        return {'role': 'holder', 'upload': {'ok': False, 'error': 'Υπάρχει νεότερη βάση στον NAS (σύγκρουση) — δεν ανεβαίνει η τοπική.'}}
+    try:
+        r = dbsync.push()
+    except Exception as e:
+        r = {'ok': False, 'error': str(e)}
+    return {'role': 'holder', 'upload': {**r, 'ok': _upload_ok(r)}}
+
+
 def release() -> dict:
     """Αφήνει το δικαίωμα (στο κλείσιμο): πρώτα ανεβάζει τη βάση (αν έχει αλλαγές και δεν υπάρχει
-    σύγκρουση)· σβήνει μόνο όσα ανήκουν σε αυτόν τον υπολογιστή."""
+    σύγκρουση)· σβήνει μόνο όσα ανήκουν σε αυτόν τον υπολογιστή.
+    Με RELEASE_REQUIRES_UPLOAD: αν το ανέβασμα αποτύχει ή υπάρχει σύγκρουση, το δικαίωμα ΔΕΝ αφήνεται
+    (επιστρέφεται release_error)."""
     if not presence._destinations():
         return _public()
-    if _state['mode'] == 'mine' and not _state['sync_block']:
-        try:
-            dbsync.push()
-        except Exception:
-            pass
+    if _state['mode'] == 'mine':
+        if _state['sync_block']:
+            if RELEASE_REQUIRES_UPLOAD:
+                out = _public()
+                out['release_error'] = 'Υπάρχει νεότερη βάση στον NAS (σύγκρουση) — το δικαίωμα δεν αφέθηκε.'
+                return out
+        else:
+            try:
+                r = dbsync.push()
+            except Exception as e:
+                r = {'ok': False, 'error': str(e)}
+            if RELEASE_REQUIRES_UPLOAD and not _upload_ok(r):
+                out = _public()
+                out['release_error'] = 'Η βάση δεν ανέβηκε στον NAS — το δικαίωμα δεν αφέθηκε: ' + str(r.get('error'))
+                return out
     me = _me()
     for d, r in _read_all():
         if r['ok'] and (r.get('lease') or {}).get('holder') == me['holder']:

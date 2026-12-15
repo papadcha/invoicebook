@@ -224,7 +224,7 @@ if (window.api?.onBackupProgress) {
     } else if (status === 'error') {
       stopTicking();
       icon.textContent = '⚠️';
-      msg.textContent = 'Το αντίγραφο απέτυχε — κλείσιμο εφαρμογής.';
+      msg.textContent = data?.message || 'Το αντίγραφο απέτυχε — κλείσιμο εφαρμογής.';
       const total = startedAt ? (Date.now() - startedAt) / 1000 : null;
       timerEl.textContent = total != null ? fmtSec(total) : '';
       breakdownEl.textContent = data?.error ? escapeHtml(data.error) : '';

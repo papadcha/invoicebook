@@ -907,9 +907,15 @@ def prune_manual_snapshots() -> dict:
     return {'ok': True, 'deleted': deleted, **list_manual_snapshots()}
 
 
-def run_all_backups(reason: str = None) -> dict:
+def run_all_backups(reason: str = None, folders_only: bool = False) -> dict:
+    """folders_only=True (backup στο κλείσιμο, όταν `close_backup_folders_only` στο backup_config.json): μόνο φάκελοι/NAS,
+    όχι rclone/cloud — το cloud το αναλαμβάνει το Synology τη νύχτα, ώστε κανένα PC να μη χρειάζεται rclone.conf."""
     cfg = _load()
     paths = [p for p in cfg.get('paths', []) if p]
+    if folders_only:
+        paths = [p for p in paths if not _is_rclone(p)]
+        if not paths:
+            return {'ok': True, 'skipped': 'folders_only: δεν υπάρχει φάκελος/NAS', 'results': []}
     max_keep = cfg.get('max_keep', 20)
 
     if not paths:

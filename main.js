@@ -167,7 +167,7 @@ const ALLOWED_PYTHON_COMMANDS = new Set([
   'update_allocation', 'delete_allocation', 'merge_bulk_pools',
   'send_heartbeat', 'list_presence', 'get_presence_status', 'whoami',
   'lease_status', 'lease_tick', 'lease_acquire', 'lease_takeover', 'lease_release', 'sync_load', 'sync_push_force',
-  'lease_request_takeover', 'lease_poll',
+  'lease_request_takeover', 'lease_poll', 'lease_close_prepare',
 ]);
 
 // Heartbeat + ανανέωση του δικαιώματος καταχώρησης (lease) στον ίδιο κύκλο — ίδιο με το ExpVault+.
@@ -331,30 +331,56 @@ function createWindow() {
     e.preventDefault();
 
     (async () => {
-      let hasPaths = false;
-      try {
-        const cfg = await callPython('get_backup_config');
-        // enabled !== false -- απουσία του κλειδιού (παλιά config αρχεία, άλλα
-        // μηχανήματα) σημαίνει ενεργό, ίδιο σκεπτικό με το backup.py's set_enabled.
-        hasPaths = Array.isArray(cfg?.paths) && cfg.paths.some(p => p) && cfg?.enabled !== false;
-      } catch {}
-
-      if (hasPaths) {
-        mainWindow.webContents.send('backup-progress', 'start');
-        try {
-          const result = await callPython('run_backup', {}, RUN_BACKUP_TIMEOUT_MS);
-          mainWindow.webContents.send('backup-progress', 'done', result);
-        } catch (err) {
-          console.error('[Backup] Error on close:', err.message);
-          mainWindow.webContents.send('backup-progress', 'error', { error: err.message });
-        }
-        await new Promise(r => setTimeout(r, 900));
+      // Σειρά κλεισίματος (TODO.md Φάση 3): ανέβασμα βάσης → backup (προαιρετικά ΜΟΝΟ στον NAS) → άφημα δικαιώματος → κλείσιμο.
+      //  • αναγνώστης (δεν κρατά το δικαίωμα): κλείνει ΑΜΕΣΩΣ, χωρίς backup — δεν έχει αλλαγές να σώσει·
+      //  • αποτυχία ανεβάσματος ή σύγκρουση: το δικαίωμα ΔΕΝ αφήνεται και η εφαρμογή το δείχνει πριν κλείσει.
+      let prep = { role: 'single', upload: { ok: true } };
+      try { prep = await callPython('lease_close_prepare'); } catch (err) {
+        console.error('[Lease] close_prepare απέτυχε:', err.message);
       }
 
-      // Άφημα του δικαιώματος καταχώρησης (μετά το backup), ώστε να μπορεί να πάρει άλλος αμέσως.
-      // Το release ανεβάζει πρώτα τη βάση αν υπάρχουν αλλαγές και δεν υπάρχει σύγκρουση.
-      try { await callPython('lease_release'); } catch (err) {
-        console.error('[Lease] release απέτυχε:', err.message);
+      if (prep.role !== 'viewer') {
+        let hasPaths = false;
+        let foldersOnly = false;
+        try {
+          const cfg = await callPython('get_backup_config');
+          // enabled !== false -- απουσία του κλειδιού (παλιά config αρχεία, άλλα
+          // μηχανήματα) σημαίνει ενεργό, ίδιο σκεπτικό με το backup.py's set_enabled.
+          hasPaths = Array.isArray(cfg?.paths) && cfg.paths.some(p => p) && cfg?.enabled !== false;
+          // close_backup_folders_only: το backup στο κλείσιμο γράφει ΜΟΝΟ σε φακέλους/NAS (το cloud το κάνει το Synology)
+          foldersOnly = cfg?.close_backup_folders_only === true;
+        } catch {}
+
+        if (hasPaths) {
+          mainWindow.webContents.send('backup-progress', 'start');
+          try {
+            const result = await callPython('run_backup', { folders_only: foldersOnly }, RUN_BACKUP_TIMEOUT_MS);
+            mainWindow.webContents.send('backup-progress', 'done', result);
+          } catch (err) {
+            console.error('[Backup] Error on close:', err.message);
+            mainWindow.webContents.send('backup-progress', 'error', { error: err.message });
+          }
+          await new Promise(r => setTimeout(r, 900));
+        }
+
+        // Άφημα του δικαιώματος (μετά το backup), ώστε να μπορεί να πάρει άλλος αμέσως. Το release ξαναελέγχει το ανέβασμα.
+        let releaseError = prep.upload && prep.upload.ok === false ? (prep.upload.error || 'Η βάση δεν ανέβηκε στον NAS.') : null;
+        if (!releaseError) {
+          try {
+            const rel = await callPython('lease_release');
+            if (rel && rel.release_error) releaseError = rel.release_error;
+          } catch (err) {
+            console.error('[Lease] release απέτυχε:', err.message);
+          }
+        }
+        if (releaseError) {
+          console.error('[Lease] το δικαίωμα ΔΕΝ αφέθηκε:', releaseError);
+          mainWindow.webContents.send('backup-progress', 'error', {
+            error: releaseError,
+            message: 'Η βάση δεν ανέβηκε στον NAS — το δικαίωμα καταχώρησης παραμένει σε εσένα (θα ανέβει στο επόμενο άνοιγμα).',
+          });
+          await new Promise(r => setTimeout(r, 4000));
+        }
       }
 
       _closeInProgress = true;

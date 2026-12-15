@@ -51,6 +51,8 @@ import dbsync
 # Το δικαίωμα καταχώρησης ΔΕΝ λήγει αυτόματα: μένει στον κάτοχο μέχρι κλείσιμο ή παράδοση (κανόνας χρήστη,
 # TODO.md «ΑΠΟΦΑΣΗ ΣΧΕΔΙΑΣΜΟΥ»)· κάτοχος που χάθηκε → ρητό αίτημα παράδοσης + αναγκαστική ανάληψη μετά το timeout.
 lease.AUTO_EXPIRE = False
+# Κλείσιμο: αποτυχία ανεβάσματος της βάσης (ή σύγκρουση) = το δικαίωμα ΔΕΝ αφήνεται (TODO.md Φάση 3).
+lease.RELEASE_REQUIRES_UPLOAD = True
 
 
 def _schema_check(path):
@@ -82,11 +84,11 @@ _ALWAYS_ALLOWED = {
     # lease / presence
     'whoami', 'send_heartbeat', 'list_presence', 'get_presence_status',
     'lease_tick', 'lease_status', 'lease_acquire', 'lease_takeover', 'lease_release', 'sync_load', 'sync_push_force',
-    'lease_request_takeover', 'lease_poll',
+    'lease_request_takeover', 'lease_poll', 'lease_close_prepare',
     # δεν γράφουν στη βάση: εξαγωγές/αναφορές σε αρχείο, ρυθμίσεις backup του PC
     'generate_efk_report', 'expvault_export_preview',
     'save_backup_config', 'set_backup_enabled', 'delete_remote', 'run_pdf_archive_now',
-    # ΠΡΟΣΩΡΙΝΟ (Φάση 3 αλλάζει τη σειρά κλεισίματος): το backup-on-close τρέχει και σε αναγνώστη
+    # run_backup: το χειροκίνητο backup επιτρέπεται και σε αναγνώστη (το backup-on-close του αναγνώστη παραλείπεται από το main.js)
     'run_backup',
 }
 # Ρητά ΜΠΛΟΚΑΡΙΖΟΝΤΑΙ (γράφουν στη βάση): expvault_export_write / expvault_import_receipt_load
@@ -260,6 +262,9 @@ def handle(cmd, payload):
 
     if cmd == 'lease_poll':
         return lease.poll()
+
+    if cmd == 'lease_close_prepare':
+        return lease.close_prepare()
 
     if cmd == 'sync_load':
         return lease.load_newer(force=bool(payload.get('force')))
@@ -489,7 +494,7 @@ def handle(cmd, payload):
         return backup.get_config()
 
     if cmd == 'run_backup':
-        return backup.run_all_backups(payload.get('reason'))
+        return backup.run_all_backups(payload.get('reason'), folders_only=bool(payload.get('folders_only')))
 
     if cmd == 'save_backup_config':
         return backup.save_config(payload.get('paths') or [], payload.get('max_keep', 20))
