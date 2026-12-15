@@ -47,7 +47,8 @@ function _render(st) {
     } else if (!st.can_write && !st.sync_block) {
       if (st.mode === 'other') {
         const gave = st.handover_in ? ' (το παρέδωσες εσύ — η βάση ανέβηκε στον NAS)' : '';
-        rows.push(_row(`🔒 <b>Μόνο προβολή</b> — το δικαίωμα καταχώρησης το έχει ο ${escapeHtml(st.holder || 'άλλος χρήστης')}${gave}.`,
+        const stale = st.holder_stale_seconds ? `<div style="font-size:12px;opacity:.85;margin-top:2px;">⚠️ Δεν έχει δώσει σημείο ζωής εδώ και ${Math.round(st.holder_stale_seconds / 60)} λεπτά — ίσως είναι κλειστός ή χωρίς δίκτυο. Με την «Ανάληψη» θα ζητηθεί παράδοση και, αν δεν απαντήσει, θα γίνει αναγκαστική ανάληψη.</div>` : '';
+        rows.push(_row(`🔒 <b>Μόνο προβολή</b> — το δικαίωμα καταχώρησης το έχει ο ${escapeHtml(st.holder || 'άλλος χρήστης')}${gave}.${stale}`,
           `<button class="btn btn-sm btn-outline" onclick="leaseTakeover()">Ανάληψη</button>`));
       } else if (st.mode === 'checking') {
         rows.push(_row('⏳ <b>Έλεγχος δικαιώματος καταχώρησης…</b> (προσωρινά μόνο προβολή)'));

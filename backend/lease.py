@@ -1,6 +1,7 @@
 # ═══ ΑΝΤΙΓΡΑΦΟ από το ExpVault+ branch v3, commit d83bed5 (backend/lease.py) ═══
 # ΚΟΙΝΟΣ ΚΩΔΙΚΑΣ: κάθε αλλαγή εδώ ΠΡΕΠΕΙ να περνά και στο ExpVault+ (και αντίστροφα) — βλ. CLAUDE.md.
 # Διαφορές από το πρωτότυπο: μόνο το όνομα του αρχείου στο docstring (invoicebook_presync_).
+# + 2026-12-15: AUTO_EXPIRE (το δικαίωμα δεν λήγει αυτόματα όταν False) + holder_stale_seconds — ΔΕΝ υπάρχει ακόμα στο ExpVault+ v3: να περαστεί.
 # + 2026-12-15: ΠΑΡΑΔΟΣΗ ΜΕ ΑΙΤΗΜΑ (request_takeover/poll, takeover_request.json) — ΔΕΝ υπάρχει ακόμα στο ExpVault+ v3: να περαστεί.
 # + 2026-12-15: προστασία κενής βάσης — load_newer(force), force_push(), σφάλμα guard στο _state['sync'] — ΔΕΝ υπάρχει ακόμα στο ExpVault+ v3: να περαστεί.
 """
@@ -13,7 +14,7 @@ lease.py — δικαίωμα καταχώρησης (write lease): ένας μ�
 χρόνοι) που γράφεται σε ΟΛΟΥΣ τους προορισμούς που απαντούν (τοπικός φάκελος/NAS και rclone), ίδιοι
 με του heartbeat (βλ. presence._destinations()). Κανένα δεδομένο βιβλίου δεν πηγαίνει εκεί.
 
-Λήξη: για φάκελο/NAS η ηλικία = ώρα τροποποίησης ΤΟΥ ΠΡΟΟΡΙΣΜΟΥ μείον ώρα ενός probe αρχείου που
+Ηλικία δικαιώματος (και λήξη όταν AUTO_EXPIRE): για φάκελο/NAS η ηλικία = ώρα τροποποίησης ΤΟΥ ΠΡΟΟΡΙΣΜΟΥ μείον ώρα ενός probe αρχείου που
 γράφεται εκείνη τη στιγμή στον ίδιο προορισμό — δεν εξαρτάται από τα ρολόγια των υπολογιστών.
 Για rclone χρησιμοποιείται ο χρόνος μέσα στο αρχείο (ρολόι του κατόχου) σε σχέση με το τοπικό ρολόι.
 
@@ -46,12 +47,17 @@ PROBE_FILE = '.probe'
 REQUEST_FILE = 'takeover_request.json'   # αίτημα παράδοσης: γράφεται από τον αναλαμβάνοντα, διαβάζεται από τον κάτοχο
 HANDOVER_TIMEOUT = 20    # δευτερόλεπτα αναμονής για παράδοση πριν την ανάληψη με force (το presync δίχτυ μένει)
 REQUEST_MAX_AGE = 60     # ηλικία αιτήματος (ώρα προορισμού) πάνω από την οποία θεωρείται εγκαταλελειμμένο
-TTL_SECONDS = 300        # λήξη χωρίς ανανέωση (το heartbeat ανανεώνει κάθε ~90s)
+TTL_SECONDS = 300        # χωρίς ανανέωση πάνω από αυτό = «παλιό» δικαίωμα (το heartbeat ανανεώνει κάθε ~90s)
+# AUTO_EXPIRE=True (προεπιλογή, όπως το ExpVault+): ένα δικαίωμα χωρίς ανανέωση > TTL_SECONDS θεωρείται ελεύθερο και
+# το παίρνει όποιος το ζητήσει. AUTO_EXPIRE=False (ορίζεται από το bridge της εφαρμογής, π.χ. InvoiceBook): το δικαίωμα
+# μένει στον κάτοχο μέχρι κλείσιμο ή παράδοση ΑΚΟΜΑ ΚΑΙ αν χαθεί η επαφή — άλλος μπορεί να το πάρει ΜΟΝΟ με ρητό αίτημα
+# παράδοσης που λήγει σε HANDOVER_TIMEOUT″ και γίνεται αναγκαστική ανάληψη (ποτέ αυτόματα). Η ένδειξη «παλιό» (stale) φαίνεται στο UI.
+AUTO_EXPIRE = True
 
 _TOKEN = uuid.uuid4().hex   # ξεχωριστό ανά διεργασία bridge
 _state = {'mode': None, 'lost': False, 'holder': None, 'error': None,
           'destinations': [], 'checked': None,
-          'sync': None, 'sync_block': False, 'data_version': 0, 'acquired': None,
+          'sync': None, 'sync_block': False, 'data_version': 0, 'acquired': None, 'holder_stale': None,
           'handover': None,      # αναλαμβάνων: {'status': waiting|done|forced, 'holder', 'to', 'started'}
           'handover_in': None}   # κάτοχος που παρέδωσε: {'to': ετικέτα αναλαμβάνοντα}
 
@@ -190,16 +196,21 @@ def _evaluate(reads: list, me: dict) -> dict:
     """Από τις αναγνώσεις όλων των προορισμών βγάζει {'mode', 'holder'(label|None), 'live_other'}."""
     if not any(r['ok'] for _, r in reads):
         return {'mode': 'unknown', 'holder': None}
-    live_other, live_mine = None, False
+    live_other, live_mine, other_age = None, False, 0.0
     for _, r in reads:
         l, age = r.get('lease'), r.get('age')
-        if not r['ok'] or not l or age is None or age >= TTL_SECONDS:
+        if not r['ok'] or not l or age is None:
+            continue
+        if age >= TTL_SECONDS and AUTO_EXPIRE:
             continue
         if l.get('holder') == me['holder']:
             live_mine = True
         elif live_other is None or l.get('renewed', '') > live_other.get('renewed', ''):
-            live_other = l
+            live_other, other_age = l, age
+    _state['holder_stale'] = None
     if live_other:
+        if other_age >= TTL_SECONDS:
+            _state['holder_stale'] = int(other_age)     # δεν έχει δώσει σημείο ζωής εδώ και τόσα δευτερόλεπτα
         return {'mode': 'other', 'holder': _label(live_other), 'live_other': live_other}
     return {'mode': 'mine' if live_mine else 'free', 'holder': None}
 
@@ -242,6 +253,7 @@ def _public() -> dict:
         'data_version': _state['data_version'],
         'checked': _state['checked'],
         'ttl_seconds': TTL_SECONDS,
+        'holder_stale_seconds': _state.get('holder_stale'),
         'handover': _handover_public(),
         'handover_in': _state['handover_in'],
     }
