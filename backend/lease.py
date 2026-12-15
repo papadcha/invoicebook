@@ -1,0 +1,391 @@
+# ═══ ΑΝΤΙΓΡΑΦΟ από το ExpVault+ branch v3, commit d83bed5 (backend/lease.py) ═══
+# ΚΟΙΝΟΣ ΚΩΔΙΚΑΣ: κάθε αλλαγή εδώ ΠΡΕΠΕΙ να περνά και στο ExpVault+ (και αντίστροφα) — βλ. CLAUDE.md.
+# Διαφορές από το πρωτότυπο: μόνο το όνομα του αρχείου στο docstring (invoicebook_presync_).
+"""
+lease.py — δικαίωμα καταχώρησης (write lease): ένας μόνο υπολογιστής γράφει κάθε φορά.
+
+Γιατί: ο συγχρονισμός γίνεται με ολόκληρο το αρχείο βάσης και ο αύξων αριθμός του βιβλίου είναι
+νομικά διαδοχικός — δύο ταυτόχρονοι γράφοντες δίνουν τον ίδιο αριθμό σε διαφορετικές εγγραφές.
+
+Πώς: το δικαίωμα είναι ένα μικρό αρχείο <προορισμός>/lease/lease.json (όνομα υπολογιστή, χρήστης,
+χρόνοι) που γράφεται σε ΟΛΟΥΣ τους προορισμούς που απαντούν (τοπικός φάκελος/NAS και rclone), ίδιοι
+με του heartbeat (βλ. presence._destinations()). Κανένα δεδομένο βιβλίου δεν πηγαίνει εκεί.
+
+Λήξη: για φάκελο/NAS η ηλικία = ώρα τροποποίησης ΤΟΥ ΠΡΟΟΡΙΣΜΟΥ μείον ώρα ενός probe αρχείου που
+γράφεται εκείνη τη στιγμή στον ίδιο προορισμό — δεν εξαρτάται από τα ρολόγια των υπολογιστών.
+Για rclone χρησιμοποιείται ο χρόνος μέσα στο αρχείο (ρολόι του κατόχου) σε σχέση με το τοπικό ρολόι.
+
+Καταστάσεις (mode):
+  'disabled' — δεν έχει οριστεί προορισμός· δεν εφαρμόζεται έλεγχος (ένας υπολογιστής)
+  'mine'     — έχω το δικαίωμα· επιτρέπεται η καταχώρηση
+  'other'    — το κρατά άλλος· μόνο προβολή
+  'free'     — κανείς δεν το κρατά και δεν το έχω πάρει ακόμα· μόνο προβολή μέχρι την απόκτηση
+  'unknown'  — υπάρχουν προορισμοί αλλά κανένας δεν απαντά· μόνο προβολή
+  'checking' — ο πρώτος έλεγχος της εκκίνησης δεν έχει ολοκληρωθεί ακόμα· μόνο προβολή (μόνο ένδειξη UI)
+Μετά από ανάληψη (takeover) από άλλον ο προηγούμενος κάτοχος μένει 'other' και ΔΕΝ το ξαναπαίρνει
+αυτόματα (lost=True) — μόνο με ρητή απόκτηση, ώστε να μη γράψει πάνω από νεότερη βάση.
+"""
+import os
+import json
+import subprocess
+import tempfile
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+
+import backup
+import dbsync
+import presence
+
+LEASE_SUBDIR = 'lease'
+LEASE_FILE = 'lease.json'
+PROBE_FILE = '.probe'
+TTL_SECONDS = 300        # λήξη χωρίς ανανέωση (το heartbeat ανανεώνει κάθε ~90s)
+
+_TOKEN = uuid.uuid4().hex   # ξεχωριστό ανά διεργασία bridge
+_state = {'mode': None, 'lost': False, 'holder': None, 'error': None,
+          'destinations': [], 'checked': None,
+          'sync': None, 'sync_block': False, 'data_version': 0, 'acquired': None}
+
+
+# ── βοηθητικά ────────────────────────────────────────────────────────────────
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec='seconds')
+
+
+def _me() -> dict:
+    ident = presence.whoami()
+    holder = f"{presence._sanitize(ident['computer'])}__{presence._sanitize(ident['user'])}"
+    return {'holder': holder, 'user': ident['user'], 'computer': ident['computer']}
+
+
+def _payload(me: dict, acquired: str) -> dict:
+    return {**me, 'token': _TOKEN, 'acquired': acquired, 'renewed': _now_iso()}
+
+
+def _label(me_or_lease: dict) -> str:
+    return f"{me_or_lease.get('user', '?')} ({me_or_lease.get('computer', '?')})"
+
+
+def _parse_iso(s: str):
+    try:
+        return datetime.fromisoformat(s).timestamp()
+    except Exception:
+        return None
+
+
+# ── ανάγνωση / εγγραφή ανά προορισμό ────────────────────────────────────────
+
+def _folder_dir(dest) -> Path:
+    return Path(dest['base']) / LEASE_SUBDIR
+
+
+def _read_one(dest: dict) -> dict:
+    """{'ok': bool, 'lease': dict|None, 'age': float|None, 'error'?}  — age σε δευτερόλεπτα."""
+    if dest['kind'] == 'folder':
+        err = backup._unreachable_error(dest['base'])
+        if err:
+            return {'ok': False, 'lease': None, 'age': None, 'error': err}
+        base = Path(dest['base'])
+        try:
+            if not base.exists():
+                return {'ok': False, 'lease': None, 'age': None,
+                        'error': f"Ο φάκελος «{dest['base']}» δεν βρέθηκε."}
+            d = _folder_dir(dest)
+            f = d / LEASE_FILE
+            if not f.exists():
+                return {'ok': True, 'lease': None, 'age': None}
+            # probe: ώρα του προορισμού αυτή τη στιγμή (mtime αρχείου που μόλις γράφτηκε εκεί)
+            d.mkdir(parents=True, exist_ok=True)
+            probe = d / PROBE_FILE
+            probe.write_text(_TOKEN, encoding='utf-8')
+            age = max(0.0, probe.stat().st_mtime - f.stat().st_mtime)
+            with open(f, 'r', encoding='utf-8') as fh:
+                lease = json.load(fh)
+            return {'ok': True, 'lease': lease, 'age': age}
+        except Exception as e:
+            return {'ok': False, 'lease': None, 'age': None, 'error': str(e)}
+
+    remote_file = f"{dest['base'].rstrip('/')}/{LEASE_SUBDIR}/{LEASE_FILE}"
+    try:
+        r = subprocess.run([presence.RCLONE_BIN, 'cat', remote_file],
+                           capture_output=True, text=True, timeout=30)
+    except Exception as e:
+        return {'ok': False, 'lease': None, 'age': None, 'error': str(e)}
+    if r.returncode == 3 or (r.returncode != 0 and 'not found' in (r.stderr or '').lower()):
+        return {'ok': True, 'lease': None, 'age': None}
+    if r.returncode != 0:
+        return {'ok': False, 'lease': None, 'age': None, 'error': r.stderr.strip() or 'rclone απέτυχε'}
+    try:
+        lease = json.loads(r.stdout)
+    except Exception:
+        return {'ok': True, 'lease': None, 'age': None}   # κατεστραμμένο = όχι ισχύον
+    t = _parse_iso(lease.get('renewed', ''))
+    age = max(0.0, datetime.now(timezone.utc).timestamp() - t) if t is not None else None
+    return {'ok': True, 'lease': lease, 'age': age}
+
+
+def _write_one(dest: dict, payload: dict) -> dict:
+    if dest['kind'] == 'folder':
+        err = backup._unreachable_error(dest['base'])
+        if err:
+            return {'ok': False, 'error': err}
+        try:
+            d = _folder_dir(dest)
+            d.mkdir(parents=True, exist_ok=True)
+            tmp = d / (LEASE_FILE + '.tmp')
+            with open(tmp, 'w', encoding='utf-8') as fh:
+                json.dump(payload, fh, ensure_ascii=False)
+            os.replace(tmp, d / LEASE_FILE)
+            return {'ok': True}
+        except Exception as e:
+            return {'ok': False, 'error': str(e)}
+
+    tmp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(mode='w', suffix='.json', delete=False, encoding='utf-8') as tmp:
+            json.dump(payload, tmp, ensure_ascii=False)
+            tmp_path = tmp.name
+        r = subprocess.run(
+            [presence.RCLONE_BIN, 'copyto', tmp_path,
+             f"{dest['base'].rstrip('/')}/{LEASE_SUBDIR}/{LEASE_FILE}"],
+            capture_output=True, text=True, timeout=30)
+        if r.returncode != 0:
+            return {'ok': False, 'error': r.stderr.strip() or 'rclone απέτυχε'}
+        return {'ok': True}
+    except Exception as e:
+        return {'ok': False, 'error': str(e)}
+    finally:
+        if tmp_path:
+            try:
+                os.unlink(tmp_path)
+            except Exception:
+                pass
+
+
+def _delete_one(dest: dict):
+    try:
+        if dest['kind'] == 'folder':
+            (_folder_dir(dest) / LEASE_FILE).unlink(missing_ok=True)
+        else:
+            subprocess.run([presence.RCLONE_BIN, 'deletefile',
+                            f"{dest['base'].rstrip('/')}/{LEASE_SUBDIR}/{LEASE_FILE}"],
+                           capture_output=True, text=True, timeout=30)
+    except Exception:
+        pass
+
+
+# ── αξιολόγηση ──────────────────────────────────────────────────────────────
+
+def _evaluate(reads: list, me: dict) -> dict:
+    """Από τις αναγνώσεις όλων των προορισμών βγάζει {'mode', 'holder'(label|None), 'live_other'}."""
+    if not any(r['ok'] for _, r in reads):
+        return {'mode': 'unknown', 'holder': None}
+    live_other, live_mine = None, False
+    for _, r in reads:
+        l, age = r.get('lease'), r.get('age')
+        if not r['ok'] or not l or age is None or age >= TTL_SECONDS:
+            continue
+        if l.get('holder') == me['holder']:
+            live_mine = True
+        elif live_other is None or l.get('renewed', '') > live_other.get('renewed', ''):
+            live_other = l
+    if live_other:
+        return {'mode': 'other', 'holder': _label(live_other), 'live_other': live_other}
+    return {'mode': 'mine' if live_mine else 'free', 'holder': None}
+
+
+def _read_all() -> list:
+    return [(d, _read_one(d)) for d in presence._destinations()]
+
+
+def _remember(mode: str, holder=None, reads=None, error=None):
+    _state['mode'] = mode
+    _state['holder'] = holder
+    _state['error'] = error
+    _state['checked'] = _now_iso()
+    if reads is not None:
+        _state['destinations'] = [{'destination': d['base'], 'kind': d['kind'], 'ok': r['ok'],
+                                   'error': r.get('error')} for d, r in reads]
+
+
+def _public() -> dict:
+    return {
+        # None = δεν έχει γίνει ακόμα ο πρώτος έλεγχος στην εκκίνηση → 'checking' (όχι 'free': δεν το έχουμε επαληθεύσει)
+        'mode': _state['mode'] or ('disabled' if not presence._destinations() else 'checking'),
+        'can_write': can_write(),
+        'lost': _state['lost'],
+        'holder': _state['holder'],
+        'error': _state['error'],
+        'destinations': _state['destinations'],
+        'sync': _state['sync'],
+        'sync_block': _state['sync_block'],
+        'data_version': _state['data_version'],
+        'checked': _state['checked'],
+        'ttl_seconds': TTL_SECONDS,
+    }
+
+
+# ── δημόσιες λειτουργίες ────────────────────────────────────────────────────
+
+def can_write() -> bool:
+    if not presence._destinations():
+        return True                 # ένας υπολογιστής χωρίς προορισμούς: κανένας έλεγχος
+    return _state['mode'] == 'mine' and not _state['sync_block']
+
+
+def get_status() -> dict:
+    """Τελευταία γνωστή κατάσταση, χωρίς I/O (φθηνό — για συχνό polling από το UI)."""
+    return _public()
+
+
+def _write_all(reads: list, me: dict, acquired: str) -> int:
+    n = 0
+    for d, r in reads:
+        if not r['ok']:
+            continue
+        if _write_one(d, _payload(me, acquired))['ok']:
+            n += 1
+    return n
+
+
+def _acquire(force: bool = False) -> dict:
+    """Παίρνει το δικαίωμα αν είναι ελεύθερο (ή δικό μου)· με force=True το αναλαμβάνει από άλλον."""
+    if not presence._destinations():
+        _remember('disabled')
+        return _public()
+    me = _me()
+    reads = _read_all()
+    ev = _evaluate(reads, me)
+    if ev['mode'] == 'unknown':
+        _remember('unknown', reads=reads,
+                  error='Κανένας προορισμός δεν απαντά — δεν μπορώ να επαληθεύσω το δικαίωμα καταχώρησης.')
+        return _public()
+    if ev['mode'] == 'other' and not force:
+        _remember('other', ev['holder'], reads)
+        return _public()
+
+    acquired = _now_iso()
+    mine = [r['lease'] for _, r in reads if r.get('lease') and r['lease'].get('holder') == me['holder']
+            and r['lease'].get('acquired')]
+    if mine and ev['mode'] == 'mine':
+        acquired = min(l['acquired'] for l in mine)
+    if _write_all(reads, me, acquired) == 0:
+        _remember('unknown', reads=reads, error='Δεν ήταν δυνατή η εγγραφή του δικαιώματος σε κανέναν προορισμό.')
+        return _public()
+
+    # Έλεγχος μετά την εγγραφή: αν στο μεταξύ έγραψε και άλλος (ταυτόχρονη απόκτηση), αποσύρονται
+    # ΚΑΙ ΟΙ ΔΥΟ (σβήνει ο καθένας μόνο ό,τι έγραψε ο ίδιος) και ξαναδοκιμάζουν στον επόμενο κύκλο —
+    # ποτέ δύο γράφοντες. Η ανάληψη (force) παραλείπει τον έλεγχο: είναι ρητή επιλογή του χειριστή.
+    if not force:
+        reads2 = _read_all()
+        ev2 = _evaluate(reads2, me)
+        if ev2['mode'] == 'other':
+            for d, r in reads2:
+                if r['ok'] and (r.get('lease') or {}).get('token') == _TOKEN:
+                    _delete_one(d)
+            _remember('other', ev2['holder'], reads)
+            return _public()
+
+    _state['acquired'] = acquired
+    _state['lost'] = False
+    _remember('mine', None, reads)
+    return _public()
+
+
+def acquire(force: bool = False) -> dict:
+    res = _acquire(force)
+    _sync_step()
+    return _public()
+
+
+def takeover() -> dict:
+    return acquire(force=True)
+
+
+def _tick() -> dict:
+    """Περιοδική κλήση (με το heartbeat): ανανεώνει το δικαίωμα ή ανιχνεύει απώλεια/ελευθέρωση."""
+    if not presence._destinations():
+        _remember('disabled')
+        return _public()
+    prev = _state['mode']
+    if prev == 'mine':
+        me = _me()
+        reads = _read_all()
+        ev = _evaluate(reads, me)
+        if ev['mode'] == 'other':           # κάποιος το πήρε με ανάληψη
+            _state['lost'] = True
+            _remember('other', ev['holder'], reads)
+        elif ev['mode'] == 'unknown':
+            _remember('unknown', reads=reads, error='Χάθηκε η επαφή με τους προορισμούς.')
+        else:
+            _write_all(reads, me, _state.get('acquired') or _now_iso())
+            _remember('mine', None, reads)
+        return _public()
+    if _state['lost']:                      # μετά από ανάληψη: μόνο ρητή απόκτηση
+        me = _me()
+        reads = _read_all()
+        ev = _evaluate(reads, me)
+        _remember(ev['mode'] if ev['mode'] != 'mine' else 'free', ev.get('holder'), reads)
+        return _public()
+    return _acquire()                       # εκκίνηση / επανεμφάνιση προορισμού / ελεύθερο
+
+
+def tick() -> dict:
+    _tick()
+    _sync_step()
+    return _public()
+
+
+def _sync_step():
+    """Συγχρονισμός βάσης μετά από κάθε έλεγχο δικαιώματος (βλ. dbsync.py):
+      • νεότερη βάση στον NAS και καμία τοπική αλλαγή → φόρτωση αυτόματα (σε οποιαδήποτε κατάσταση)·
+      • νεότερη βάση ΚΑΙ τοπικές αλλαγές (σύγκρουση) → ο κάτοχος μπλοκάρεται μέχρι ρητή φόρτωση·
+      • κάτοχος με τοπικές αλλαγές → ανέβασμα (σε κάθε κύκλο, ~90s)."""
+    try:
+        st = dbsync.check()
+        if st['status'] == 'remote_newer':
+            r = dbsync.pull()
+            if r.get('ok'):
+                _state['data_version'] += 1
+            st = dbsync.check()
+        mode = _state['mode']
+        _state['sync_block'] = (mode == 'mine' and st['status'] == 'conflict')
+        if mode == 'mine' and not _state['sync_block'] and st['status'] in ('in_sync', 'no_remote') \
+                and st.get('pending'):
+            dbsync.push()
+            st = dbsync.check()
+        _state['sync'] = st
+    except Exception as e:
+        _state['sync'] = {'status': 'error', 'error': str(e), 'pending': False}
+
+
+def load_newer() -> dict:
+    """Ρητή φόρτωση της νεότερης βάσης (σύγκρουση): η τοπική κρατιέται ως invoicebook_presync_<ώρα>.db."""
+    r = dbsync.pull()
+    if r.get('ok'):
+        _state['data_version'] += 1
+        _state['sync_block'] = False
+    _sync_step()
+    out = _public()
+    out['load_result'] = r
+    return out
+
+
+def release() -> dict:
+    """Αφήνει το δικαίωμα (στο κλείσιμο): πρώτα ανεβάζει τη βάση (αν έχει αλλαγές και δεν υπάρχει
+    σύγκρουση)· σβήνει μόνο όσα ανήκουν σε αυτόν τον υπολογιστή."""
+    if not presence._destinations():
+        return _public()
+    if _state['mode'] == 'mine' and not _state['sync_block']:
+        try:
+            dbsync.push()
+        except Exception:
+            pass
+    me = _me()
+    for d, r in _read_all():
+        if r['ok'] and (r.get('lease') or {}).get('holder') == me['holder']:
+            _delete_one(d)
+    _remember('free')
+    return _public()

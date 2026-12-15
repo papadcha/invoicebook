@@ -14,6 +14,7 @@ DB_PATH/PDF_STORE_DIR/DATA_DIR ορίζονται δυναμικά από το b
 import gzip
 import os
 import shutil
+import socket
 import json
 import re
 import subprocess
@@ -77,6 +78,41 @@ def _is_rclone(path: str) -> bool:
     if re.match(r'^[A-Za-z]:[\\/]', path) or path.startswith('\\\\'):
         return False
     return ':' in path and not path.startswith('/')
+
+
+# ── Προσβασιμότητα δικτυακού προορισμού (αντίγραφο από ExpVault+ backup.py) ─────
+# Χρειάζεται από presence/lease/dbsync (κοινός κώδικας, βλ. CLAUDE.md): ένας NAS που δεν
+# απαντά πρέπει να αποτυγχάνει γρήγορα (4″), όχι να κολλά την εφαρμογή σε timeout SMB.
+SMB_PORT = 445
+SMB_TIMEOUT = 4  # δευτερόλεπτα
+
+
+def _network_host(folder: str):
+    """Ο server μιας UNC διαδρομής ή αντιστοιχισμένου δίσκου (Z:)· None για τοπικό δίσκο."""
+    path = folder.replace('/', '\\')
+    if os.name == 'nt' and re.match(r'^[A-Za-z]:', path):
+        import ctypes
+        buf = ctypes.create_unicode_buffer(1024)
+        size = ctypes.c_ulong(len(buf))
+        rc = ctypes.windll.mpr.WNetGetConnectionW(path[:2], buf, ctypes.byref(size))
+        if rc not in (0, 1201):  # 1201 = αντιστοιχισμένος αλλά αποσυνδεδεμένος
+            return None
+        path = buf.value
+    if not path.startswith('\\\\') or path.startswith(('\\\\?\\', '\\\\.\\')):
+        return None
+    return path[2:].split('\\')[0] or None
+
+
+def _unreachable_error(folder: str):
+    """Μήνυμα σφάλματος αν ο δικτυακός προορισμός δεν απαντά, αλλιώς None."""
+    host = _network_host(folder)
+    if not host:
+        return None
+    try:
+        with socket.create_connection((host, SMB_PORT), timeout=SMB_TIMEOUT):
+            return None
+    except OSError:
+        return f'Ο NAS «{host}» δεν είναι προσβάσιμος — ελέγξτε το δίκτυο ή το Tailscale.'
 
 
 def get_config():
