@@ -35,7 +35,8 @@ import nitrochem_pdf
 import delivery_notes
 import backup
 database.DB_NAME = DB_PATH
-database.PDF_STORE_DIR = os.path.join(os.path.dirname(DB_PATH), 'pdf_store')
+# INVOICEBOOK_PDF_DIR: ρητή θέση του pdf_store (π.χ. φάκελος στον NAS)· αλλιώς δίπλα στη βάση.
+database.PDF_STORE_DIR = os.environ.get('INVOICEBOOK_PDF_DIR') or os.path.join(os.path.dirname(DB_PATH), 'pdf_store')
 database.initialize_database()
 backup.DB_PATH = DB_PATH
 backup.PDF_STORE_DIR = database.PDF_STORE_DIR

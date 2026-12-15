@@ -21,7 +21,8 @@ const DATA_DIR = app.isPackaged ? app.getPath('userData') : BACKEND_DIR;
 // one launcher (intake-tool's launch-portable.ps1) can point all three at the
 // same db, e.g. on the external drive. pdf_store always lives next to the db.
 const DB_PATH = process.env.INVOICES_DB_PATH || path.join(DATA_DIR, 'invoicebook.db');
-const PDF_STORE_DIR = path.join(path.dirname(DB_PATH), 'pdf_store');
+// INVOICEBOOK_PDF_DIR: ρητή θέση του pdf_store (π.χ. στον NAS)· περνά αυτούσιο και στο Python.
+const PDF_STORE_DIR = process.env.INVOICEBOOK_PDF_DIR || path.join(path.dirname(DB_PATH), 'pdf_store');
 
 // A missing db is NOT silently created empty when an explicit path was given or
 // when running from the repo: on a fresh machine invoicebook.db doesn't come
@@ -51,6 +52,7 @@ function startBridge() {
     PYTHONUNBUFFERED: '1',
     INVOICEBOOK_DATA_DIR: DATA_DIR,
     INVOICES_DB_PATH: DB_PATH,
+    INVOICEBOOK_PDF_DIR: PDF_STORE_DIR,
   };
 
   const cmd = getPythonPath();

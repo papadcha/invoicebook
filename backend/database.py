@@ -833,9 +833,22 @@ def delete_description_rule(rule_id):
 
 # ── ΤΙΜΟΛΟΓΙΑ ─────────────────────────────────────────────────────────────────
 
-def _pdf_available(filename):
+def _pdf_name_set():
+    """Τα ονόματα των αρχείων του pdf_store με ΕΝΑ scandir. Σε δίκτυο (NAS/SMB) κάθε
+    os.path.exists ανά τιμολόγιο είναι ξεχωριστός γύρος προς τον server (~1 ms τοπικά,
+    δεκάδες ms εκτός LAN)· για λίστες χιλιάδων γραμμών το σύνολο κοστίζει μία κλήση."""
+    if not PDF_STORE_DIR or not os.path.isdir(PDF_STORE_DIR):
+        return set()
+    with os.scandir(PDF_STORE_DIR) as it:
+        return {e.name for e in it}
+
+
+def _pdf_available(filename, available=None):
+    """available: προϋπολογισμένο σύνολο από _pdf_name_set() — περνάει ΠΑΝΤΑ σε βρόχους."""
     if not filename or not PDF_STORE_DIR:
         return False
+    if available is not None:
+        return filename in available
     return os.path.exists(os.path.join(PDF_STORE_DIR, filename))
 
 
@@ -865,10 +878,11 @@ def get_invoices(date_from=None, date_to=None, supplier_id=None):
             params.append(supplier_id)
         q += ' ORDER BY i.doc_date DESC, i.id DESC'
         rows = conn.execute(q, params).fetchall()
+        available = _pdf_name_set()
         out = []
         for r in rows:
             d = dict(r)
-            d['pdf_available'] = _pdf_available(d.get('source_pdf_filename'))
+            d['pdf_available'] = _pdf_available(d.get('source_pdf_filename'), available)
             out.append(d)
         return out
 
@@ -1294,11 +1308,23 @@ def attach_pdf(invoice_id, source_path):
 
     # Η πηγή περνάει πρώτα από προσωρινό όνομα, ώστε ούτε η ίδια ούτε το παλιό αρχείο
     # να «πιάνουν» το τελικό όνομα κατά την επιλογή του.
+    # Σε δίκτυο (NAS) ένα διακοπτόμενο αντίγραφο θα άφηνε κομμένο αρχείο με το τελικό όνομα·
+    # γι' αυτό: αντιγραφή σε προσωρινό όνομα → έλεγχος μεγέθους → μετονομασία. Η πηγή
+    # σβήνεται ΜΟΝΟ αφού η μετονομασία πετύχει (αποτυχία = η πηγή μένει άθικτη).
+    # Πηγή ήδη μέσα στο pdf_store: απλή μετονομασία στον ίδιο φάκελο (ατομική, χωρίς αντίγραφο).
     tmp_path = os.path.join(PDF_STORE_DIR, f'_attach_tmp_{invoice_id}.pdf')
-    if src_used_by_other:
-        shutil.copy2(source_path, tmp_path)
+    in_store_rename = (not src_used_by_other) and _in_pdf_store(source_path)
+    if in_store_rename:
+        os.replace(source_path, tmp_path)
     else:
-        shutil.move(source_path, tmp_path)
+        try:
+            shutil.copy2(source_path, tmp_path)
+            if os.path.getsize(tmp_path) != os.path.getsize(source_path):
+                raise IOError(f'Ελλιπές αντίγραφο PDF (μέγεθος διαφέρει): {source_path}')
+        except Exception:
+            if os.path.exists(tmp_path):
+                os.remove(tmp_path)
+            raise
 
     try:
         old_path = os.path.join(PDF_STORE_DIR, old_filename) if old_filename else None
@@ -1314,9 +1340,14 @@ def attach_pdf(invoice_id, source_path):
             counter += 1
         os.replace(tmp_path, dest_path)
     except Exception:
-        if not src_used_by_other and os.path.exists(tmp_path) and not os.path.exists(source_path):
-            shutil.move(tmp_path, source_path)
+        if in_store_rename:
+            if os.path.exists(tmp_path) and not os.path.exists(source_path):
+                os.replace(tmp_path, source_path)
+        elif os.path.exists(tmp_path):
+            os.remove(tmp_path)   # η πηγή δεν έχει αγγιχτεί -- μένει στη θέση της
         raise
+    if not in_store_rename and not src_used_by_other:
+        os.remove(source_path)    # «μετακίνηση»: η πηγή φεύγει μόνο μετά την επιτυχή μετονομασία
     stored_name = os.path.basename(dest_path)
 
     with get_db() as conn:
@@ -1742,10 +1773,11 @@ def get_invoice_items_by_category(category=None, date_from=None, date_to=None):
             params.append(date_to)
         q += ' ORDER BY i.doc_date DESC, i.id DESC'
         rows = conn.execute(q, params).fetchall()
+        available = _pdf_name_set()
         out = []
         for r in rows:
             d = dict(r)
-            d['pdf_available'] = _pdf_available(d.get('source_pdf_filename'))
+            d['pdf_available'] = _pdf_available(d.get('source_pdf_filename'), available)
             out.append(d)
         return out
 
