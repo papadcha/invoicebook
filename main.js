@@ -360,7 +360,12 @@ function createWindow() {
           foldersOnly = cfg?.close_backup_folders_only === true;
         } catch {}
 
-        if (hasPaths) {
+        // Αν η προστασία απέρριψε τη βάση (κενή/αποκομμένη/κατεστραμμένη), ΔΕΝ μπαίνει ούτε στα backups: με την
+        // εναλλαγή (max_keep) μερικά κλεισίματα θα εκτόπιζαν τα καλά αντίγραφα. Αποτυχία από δίκτυο/σύγκρουση
+        // δεν παραλείπει το backup — εκεί η τοπική βάση είναι καλή και το αντίγραφο χρειάζεται.
+        const guardBlocked = prep.upload?.guard === true;
+
+        if (hasPaths && !guardBlocked) {
           mainWindow.webContents.send('backup-progress', 'start');
           try {
             const result = await callPython('run_backup', { folders_only: foldersOnly }, RUN_BACKUP_TIMEOUT_MS);
@@ -386,7 +391,9 @@ function createWindow() {
           console.error('[Lease] το δικαίωμα ΔΕΝ αφέθηκε:', releaseError);
           mainWindow.webContents.send('backup-progress', 'error', {
             error: releaseError,
-            message: 'Η βάση δεν ανέβηκε στον NAS — το δικαίωμα καταχώρησης παραμένει σε εσένα (θα ανέβει στο επόμενο άνοιγμα).',
+            message: guardBlocked
+              ? 'Η προστασία απέρριψε τη βάση: δεν ανέβηκε στον NAS και δεν πάρθηκε backup — το δικαίωμα καταχώρησης παραμένει σε εσένα.'
+              : 'Η βάση δεν ανέβηκε στον NAS — το δικαίωμα καταχώρησης παραμένει σε εσένα (θα ανέβει στο επόμενο άνοιγμα).',
           });
           await new Promise(r => setTimeout(r, 4000));
         }
