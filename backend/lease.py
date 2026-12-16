@@ -1,9 +1,9 @@
 # ═══ ΑΝΤΙΓΡΑΦΟ από το ExpVault+ branch v3, commit d83bed5 (backend/lease.py) ═══
 # ΚΟΙΝΟΣ ΚΩΔΙΚΑΣ: κάθε αλλαγή εδώ ΠΡΕΠΕΙ να περνά και στο ExpVault+ (και αντίστροφα) — βλ. CLAUDE.md.
 # Διαφορές από το πρωτότυπο: μόνο το όνομα του αρχείου στο docstring (invoicebook_presync_).
-# + 2026-12-15: AUTO_EXPIRE (το δικαίωμα δεν λήγει αυτόματα όταν False) + holder_stale_seconds — ΔΕΝ υπάρχει ακόμα στο ExpVault+ v3: να περαστεί.
-# + 2026-12-15: ΠΑΡΑΔΟΣΗ ΜΕ ΑΙΤΗΜΑ (request_takeover/poll, takeover_request.json) — ΔΕΝ υπάρχει ακόμα στο ExpVault+ v3: να περαστεί.
-# + 2026-12-15: προστασία κενής βάσης — load_newer(force), force_push(), σφάλμα guard στο _state['sync'] — ΔΕΝ υπάρχει ακόμα στο ExpVault+ v3: να περαστεί.
+# + 2026-12-15: AUTO_EXPIRE (το δικαίωμα δεν λήγει αυτόματα όταν False) + holder_stale_seconds (περάστηκε στο ExpVault+ v3).
+# + 2026-12-15: ΠΑΡΑΔΟΣΗ ΜΕ ΑΙΤΗΜΑ (request_takeover/poll, takeover_request.json) (περάστηκε στο ExpVault+ v3).
+# + 2026-12-15: προστασία κενής βάσης — load_newer(force), force_push(), σφάλμα guard στο _state['sync'] (περάστηκε στο ExpVault+ v3).
 """
 lease.py — δικαίωμα καταχώρησης (write lease): ένας μόνο υπολογιστής γράφει κάθε φορά.
 
