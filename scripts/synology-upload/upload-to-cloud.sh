@@ -12,7 +12,7 @@
 #  - Τα tokens μένουν ΜΟΝΟ στο rclone.conf του NAS και ΜΟΝΟ του ΝΕΟΥ ξεχωριστού λογαριασμού cloud (όχι των παλιών).
 #
 # Ρυθμίσεις με μεταβλητές περιβάλλοντος (όλες προαιρετικές):
-#   SRC_BASE      φάκελος Invoicebook στον NAS (προεπιλογή /volume1/ds218/Projects/Invoicebook — να επιβεβαιωθεί στο DSM)
+#   SRC_BASE      φάκελος Invoicebook στον NAS (προεπιλογή /volume1/DS218/Projects/Invoicebook — επιβεβαιώθηκε στο DS218 2026-12-16)
 #   REMOTE        remote του rclone με «:» στο τέλος (προεπιλογή «mega:»)· κενό = τοπική διαδρομή (για δοκιμές)
 #   REMOTE_PATH   φάκελος μέσα στο cloud (προεπιλογή invoicebook)
 #   RCLONE_BIN    εκτελέσιμο rclone (προεπιλογή /volume1/tools/rclone)
@@ -25,7 +25,7 @@
 
 set -u
 
-SRC_BASE="${SRC_BASE:-/volume1/ds218/Projects/Invoicebook}"
+SRC_BASE="${SRC_BASE:-/volume1/DS218/Projects/Invoicebook}"
 REMOTE="${REMOTE-mega:}"            # «-» (όχι «:-»): κενό = τοπική διαδρομή (δοκιμές)
 REMOTE_PATH="${REMOTE_PATH:-invoicebook}"
 RCLONE="${RCLONE_BIN:-/volume1/tools/rclone}"
@@ -95,10 +95,10 @@ run() {
 }
 
 # 3) Snapshots βάσης — μόνο αντιγραφή, χωρίς τα zip και το διπλότυπο pdf_store του backup
-run $RCLONE copy "$SRC_BASE/backup" "$DST/backup" $COMMON --exclude "pdf_store_archives/**" --exclude "pdf_store/**"
+run $RCLONE copy "$SRC_BASE/backup" "$DST/backup" $COMMON --exclude "@eaDir/**" --exclude "*.ppwritelock" --exclude "pdf_store_archives/**" --exclude "pdf_store/**"
 
 # 4) PDF — μόνο αντιγραφή (ποτέ διαγραφή)
-run $RCLONE copy "$SRC_BASE/pdf_store" "$DST/pdf_store" $COMMON
+run $RCLONE copy "$SRC_BASE/pdf_store" "$DST/pdf_store" $COMMON --exclude "@eaDir/**" --exclude "*.ppwritelock"
 
 ELAPSED=$(( $(date +%s) - START ))
 if [ "$RC" -eq 0 ]; then

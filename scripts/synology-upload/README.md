@@ -8,7 +8,7 @@
 | `upload-to-cloud.sh` | Νυχτερινό `rclone copy` (ΠΟΤΕ διαγραφή) των `backup/` (snapshots βάσης `.db.gz`) και `pdf_store/` (PDF) προς το cloud. Με φρουρούς: πηγή που δεν διαβάζεται ή είναι άδεια, cloud που δεν απαντά, ταυτόχρονη εκτέλεση → σταματά χωρίς να αγγίξει τίποτα. |
 | `check-cloud.sh` | Εβδομαδιαίος έλεγχος (`rclone check --one-way`) ότι κάθε αρχείο του NAS υπάρχει στο cloud με ίδιο μέγεθος. |
 
-**Δεν ανεβαίνουν:** τα εβδομαδιαία zip του pdf_store (`backup/pdf_store_archives`) και το αντίγραφο `backup/pdf_store` (διπλότυπο του ζωντανού `pdf_store`).
+**Δεν ανεβαίνουν:** οι κρυφοί φάκελοι `@eaDir` του DSM, τα αρχεία κλειδώματος `*.ppwritelock`, τα εβδομαδιαία zip του pdf_store (`backup/pdf_store_archives`) και το αντίγραφο `backup/pdf_store` (διπλότυπο του ζωντανού `pdf_store`).
 
 Δοκιμάστηκαν τοπικά (ψεύτικη πηγή, τοπικό «cloud»): πρώτο ανέβασμα, δεύτερο πέρασμα, **κανένα σβήσιμο στο cloud όταν σβήνεται αρχείο στον NAS**,
 εξαιρέσεις, έλεγχος που εντοπίζει αρχείο που λείπει, φρουροί (άδεια/ανύπαρκτη πηγή, cloud που δεν απαντά, ταυτόχρονη εκτέλεση, εγκαταλελειμμένο κλείδωμα).
@@ -30,8 +30,8 @@
 Αντίγραψε τα `upload-to-cloud.sh` και `check-cloud.sh` στο `/volume1/tools/invoicebook/` (File Station ή SMB). Είναι γραμμένα με LF (`.gitattributes`)·
 αν τα επεξεργαστείς στα Windows, κράτα LF (όχι CRLF), αλλιώς το DSM θα βγάλει σφάλμα `\r`.
 
-Επιβεβαίωσε τη διαδρομή του φακέλου (το σχέδιο υποθέτει `\\ds218\ds218\Projects\Invoicebook` = `/volume1/ds218/Projects/Invoicebook`):
-`ls /volume1/ds218/Projects/Invoicebook` → πρέπει να δεις `backup` και `pdf_store`. Αλλιώς όρισε `SRC_BASE=...` στην εντολή του task.
+Επιβεβαίωσε τη διαδρομή του φακέλου (το σχέδιο υποθέτει `\\ds218\ds218\Projects\Invoicebook` = `/volume1/DS218/Projects/Invoicebook`):
+`ls /volume1/DS218/Projects/Invoicebook` → πρέπει να δεις `backup` και `pdf_store`. Αλλιώς όρισε `SRC_BASE=...` στην εντολή του task.
 
 ### 4. Πρώτη χειροκίνητη εκτέλεση (πριν το Task Scheduler)
 ```

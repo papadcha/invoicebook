@@ -6,7 +6,7 @@
 
 set -u
 
-SRC_BASE="${SRC_BASE:-/volume1/ds218/Projects/Invoicebook}"
+SRC_BASE="${SRC_BASE:-/volume1/DS218/Projects/Invoicebook}"
 REMOTE="${REMOTE-mega:}"
 REMOTE_PATH="${REMOTE_PATH:-invoicebook}"
 RCLONE="${RCLONE_BIN:-/volume1/tools/rclone}"
@@ -26,7 +26,7 @@ RC=0
 check() { # check <υποφάκελος> [επιπλέον ορίσματα rclone]
   sub="$1"; shift
   log "→ έλεγχος $sub"
-  OUT=$($RCLONE check "$SRC_BASE/$sub" "$DST/$sub" $CONF_ARG --one-way --size-only --log-level ERROR "$@" 2>&1)
+  OUT=$($RCLONE check "$SRC_BASE/$sub" "$DST/$sub" $CONF_ARG --one-way --size-only --log-level ERROR --exclude "@eaDir/**" --exclude "*.ppwritelock" "$@" 2>&1)
   CODE=$?
   if [ "$CODE" -ne 0 ]; then
     log "ΠΡΟΒΛΗΜΑ στο $sub (κωδικός $CODE):"
