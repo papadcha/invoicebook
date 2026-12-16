@@ -2,6 +2,9 @@ node_modules/
 __pycache__/
 *.pyc
 dist/
+backend/build/
+.venv-build/
+assets/rclone/
 
 # Real invoice data — database and scanned PDFs, not for version control
 backend/invoicebook.db

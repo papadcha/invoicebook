@@ -22,7 +22,13 @@ const DATA_DIR = app.isPackaged ? app.getPath('userData') : BACKEND_DIR;
 // same db, e.g. on the external drive. pdf_store always lives next to the db.
 const DB_PATH = process.env.INVOICES_DB_PATH || path.join(DATA_DIR, 'invoicebook.db');
 // INVOICEBOOK_PDF_DIR: ρητή θέση του pdf_store (π.χ. στον NAS)· περνά αυτούσιο και στο Python.
-const PDF_STORE_DIR = process.env.INVOICEBOOK_PDF_DIR || path.join(path.dirname(DB_PATH), 'pdf_store');
+// Ρύθμιση ανά υπολογιστή (σελίδα Ρυθμίσεις → «Φάκελος PDF»): δεν ταξιδεύει με τη βάση ούτε με το backup config.
+const PC_CONFIG_PATH = path.join(DATA_DIR, 'pc_config.json');
+function readPcConfig() {
+  try { return JSON.parse(fs.readFileSync(PC_CONFIG_PATH, 'utf8')); } catch { return {}; }
+}
+const DEFAULT_PDF_DIR = path.join(path.dirname(DB_PATH), 'pdf_store');
+const PDF_STORE_DIR = process.env.INVOICEBOOK_PDF_DIR || readPcConfig().pdfDir || DEFAULT_PDF_DIR;
 
 // A missing db is NOT silently created empty when an explicit path was given or
 // when running from the repo: on a fresh machine invoicebook.db doesn't come
@@ -55,12 +61,20 @@ function startBridge() {
     INVOICEBOOK_PDF_DIR: PDF_STORE_DIR,
   };
 
-  const cmd = getPythonPath();
-  const args = [path.join(backendDir, 'bridge.py')];
-  console.log(`[Bridge] Starting: ${cmd} ${args[0]} (db: ${DB_PATH})`);
+  // Εγκατεστημένη εφαρμογή: το PyInstaller bridge.exe (χωρίς Python στον υπολογιστή) και το rclone του πακέτου.
+  const exeName = os.platform() === 'win32' ? 'bridge.exe' : 'bridge';
+  const bridgeExe = app.isPackaged ? path.join(process.resourcesPath, 'bridge', exeName) : null;
+  if (app.isPackaged) {
+    const rclone = path.join(process.resourcesPath, 'rclone', 'rclone.exe');
+    if (fs.existsSync(rclone)) bridgeEnv.INTAKE_TOOL_RCLONE_PATH = rclone;
+  }
+
+  const cmd = bridgeExe || getPythonPath();
+  const args = bridgeExe ? [] : [path.join(backendDir, 'bridge.py')];
+  console.log(`[Bridge] Starting: ${cmd} ${args.join(' ')} (db: ${DB_PATH})`);
 
   pythonProcess = spawn(cmd, args, {
-    cwd: backendDir,
+    cwd: bridgeExe ? DATA_DIR : backendDir,
     stdio: ['pipe', 'pipe', 'pipe'],
     env: bridgeEnv,
   });
@@ -260,6 +274,24 @@ function setupIPC() {
   ipcMain.handle('open-local-file', async (event, filePath) => {
     const err = await shell.openPath(filePath);
     return err ? { ok: false, error: err } : { ok: true };
+  });
+
+  ipcMain.handle('get-pdf-dir', () => ({
+    current: PDF_STORE_DIR, default: DEFAULT_PDF_DIR, saved: readPcConfig().pdfDir || '',
+    env: !!process.env.INVOICEBOOK_PDF_DIR,
+  }));
+
+  // Αποθηκεύει τον φάκελο PDF (κενό = προεπιλογή) και ξανανοίγει την εφαρμογή για να ισχύσει.
+  ipcMain.handle('set-pdf-dir', (event, dir) => {
+    const value = String(dir || '').trim();
+    if (value && (!path.isAbsolute(value) || !fs.existsSync(value) || !fs.statSync(value).isDirectory())) {
+      return { ok: false, error: `Ο φάκελος δεν βρέθηκε: ${value}` };
+    }
+    const cfg = readPcConfig();
+    if (value) cfg.pdfDir = value; else delete cfg.pdfDir;
+    fs.writeFileSync(PC_CONFIG_PATH, JSON.stringify(cfg, null, 2), 'utf8');
+    setTimeout(() => { app.relaunch(); mainWindow?.close(); }, 300);
+    return { ok: true };
   });
 
   ipcMain.handle('open-dir-dialog', async () => {

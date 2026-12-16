@@ -2,6 +2,7 @@
 # ΚΟΙΝΟΣ ΚΩΔΙΚΑΣ: κάθε αλλαγή εδώ ΠΡΕΠΕΙ να περνά και στο ExpVault+ (και αντίστροφα) — βλ. CLAUDE.md.
 # Διαφορές από το πρωτότυπο: όνομα αρχείων invoicebook_*· αφαιρέθηκαν οι κλήσεις backup._restore_adeies/_backup_adeies (αντίγραφα αδειών: μόνο ExpVault+).
 # + 2026-12-15: ΠΡΟΣΤΑΣΙΑ ΚΕΝΗΣ/ΑΠΟΚΟΜΜΕΝΗΣ ΒΑΣΗΣ (GUARD_TABLES, SCHEMA_CHECK, _guard) (περάστηκε στο ExpVault+ v3).
+# + 2026-12-16: κενή βάση νέου υπολογιστή δεν θεωρείται «με αλλαγές» — _is_blank() (περάστηκε στο ExpVault+ v3).
 #   Το αρχείο δεν περιέχει τίποτα ειδικό για μία εφαρμογή: οι πίνακες/ο έλεγχος σχήματος ορίζονται από το bridge.py της καθεμιάς.
 """
 dbsync.py — συγχρονισμός της βάσης μέσω φακέλου NAS (ένας γράφων τη φορά, βλ. lease.py).
@@ -64,10 +65,22 @@ def _save_local(version: int, stat: dict):
         json.dump({'version': int(version), **stat}, fh)
 
 
+def _is_blank() -> bool:
+    """True μόνο αν υπάρχουν όλοι οι GUARD_TABLES και είναι όλοι άδειοι."""
+    if not GUARD_TABLES:
+        return False
+    try:
+        return all(n == 0 for n in _counts(str(backup.DB_PATH)).values())
+    except Exception:
+        return False
+
+
 def is_dirty() -> bool:
     ls = _load_local()
     if not ls:
-        return True          # ποτέ δεν συγχρονίστηκε: οτιδήποτε υπάρχει τοπικά είναι «δικό μας»
+        # ποτέ δεν συγχρονίστηκε: οτιδήποτε υπάρχει τοπικά είναι «δικό μας» — εκτός από την ολόκενη βάση
+        # νέου υπολογιστή, που πρέπει να φορτώσει μόνη της του NAS αντί να βγει σύγκρουση.
+        return not _is_blank()
     cur = _db_stat()
     return cur['db_mtime_ns'] != ls.get('db_mtime_ns') or cur['db_size'] != ls.get('db_size')
 

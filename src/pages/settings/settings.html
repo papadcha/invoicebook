@@ -4,6 +4,21 @@
 </div>
 
 <div class="card">
+  <div class="card-title">Φάκελος PDF (σε αυτόν τον υπολογιστή)</div>
+  <p class="muted-sm">
+    Πού φυλάσσονται τα PDF των παραστατικών. Για κοινή χρήση από πολλούς υπολογιστές διάλεξε τον φάκελο
+    <code>pdf_store</code> του NAS (ίδια διαδρομή παντού). Κενό = τοπικός φάκελος. Η αλλαγή δεν μετακινεί αρχεία·
+    η εφαρμογή ξανανοίγει για να ισχύσει.
+  </p>
+  <div class="picker-row" style="margin-bottom:8px;">
+    <input type="text" id="pdfdir-input" style="flex:1; min-width:280px;">
+    <button type="button" class="btn btn-outline btn-sm" id="pdfdir-pick-btn">📁 Επιλογή</button>
+    <button type="button" class="btn btn-outline btn-sm" id="pdfdir-save-btn">Αποθήκευση και επανεκκίνηση</button>
+  </div>
+  <p id="pdfdir-status" class="muted-sm"></p>
+</div>
+
+<div class="card">
   <div class="card-title">Αντίγραφα Ασφαλείας</div>
   <p class="muted-sm">
     Τρέχει αυτόματα κάθε φορά που κλείνεις το πρόγραμμα (αν έχεις ορίσει τουλάχιστον

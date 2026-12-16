@@ -7,12 +7,13 @@
   "license": "MIT",
   "scripts": {
     "start": "electron .",
+    "smoke-test:bridge": "node scripts/smoke-test-bridge.mjs",
     "pack": "electron-builder --dir",
-    "dist": "electron-builder --publish never"
+    "dist": "electron-builder --win --publish never"
   },
   "devDependencies": {
-    "electron": "^43.1.0",
-    "electron-builder": "^26.15.3"
+    "electron": "^45.7.0",
+    "electron-builder": "^26.18.0"
   },
   "build": {
     "appId": "com.papadcha.invoicebook",
@@ -25,19 +26,28 @@
       "package.json",
       "css/**/*",
       "js/**/*",
-      "src/**/*",
-      "database/**/*",
-      "backend/**/*",
-      "!backend/invoicebook.db",
-      "!backend/pdf_store/**",
-      "!backend/__pycache__/**",
-      "!**/*.pyc"
+      "src/**/*"
     ],
     "directories": {
       "output": "dist"
     },
     "win": {
       "target": "nsis"
+    },
+    "extraResources": [
+      {
+        "from": "dist/bridge",
+        "to": "bridge"
+      },
+      {
+        "from": "assets/rclone",
+        "to": "rclone"
+      }
+    ],
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true
     }
   }
 }

@@ -19,8 +19,11 @@ DB_NAME = None       # ορίζεται από bridge.py
 PDF_STORE_DIR = None  # ορίζεται από bridge.py — φάκελος όπου "υιοθετούνται" τα PDF
 
 _local_db_dir = os.path.dirname(os.path.abspath(__file__ + '/../database'))
-SCHEMA_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'database', 'schema.sql')
-MIGRATIONS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'database')
+# Στο πακεταρισμένο bridge.exe τα .sql μπαίνουν μέσα στο bundle (bridge.spec) — αλλιώς δίπλα στο backend/.
+_SQL_DIR = (os.path.join(sys._MEIPASS, 'database') if getattr(sys, 'frozen', False)
+            else os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'database'))
+SCHEMA_PATH = os.path.join(_SQL_DIR, 'schema.sql')
+MIGRATIONS_DIR = _SQL_DIR
 
 CURRENT_SCHEMA_VERSION = 10
 

@@ -1,8 +1,6 @@
-# InvoiceBook backend — v1 χρησιμοποιούσε μόνο την Python standard library.
-# pypdf προστέθηκε (2026-09-07) για το merge_documents()/_merge_pdfs_and_attach()
-# στο database.py -- ένωση πολυσέλιδων παραστατικών (intake-tool feature).
-pypdf>=6.0
-# openpyxl/reportlab προστέθηκαν (2026-09-26) για το efk_report.py -- παραγωγή της
-# επίσημης Αναλυτικής Κατάστασης ΕΦΚ (XLSX+PDF), μεταφερμένο από το C:\report-tool.
-openpyxl>=3.1
-reportlab>=4.0
+# Ακριβείς εκδόσεις για το build του installer (build.ps1, σε δικό του .venv-build).
+pyinstaller==6.22.3
+# pypdf: ένωση πολυσέλιδων παραστατικών. openpyxl/reportlab: αναφορά ΕΦΚ (efk_report.py).
+pypdf==7.4.0
+openpyxl==3.1.5
+reportlab==5.1.3

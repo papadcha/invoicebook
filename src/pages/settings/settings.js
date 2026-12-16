@@ -404,3 +404,21 @@ async function loadBackupSettings() {
 }
 
 loadBackupSettings();
+
+// ── ΦΑΚΕΛΟΣ PDF (ανά υπολογιστή) ────────────────────────────────────────────
+(async () => {
+  const input = document.getElementById('pdfdir-input');
+  const status = document.getElementById('pdfdir-status');
+  const info = await window.api.getPdfDir();
+  input.value = info.saved;
+  input.placeholder = info.default;
+  status.textContent = `Σε χρήση τώρα: ${info.current}` + (info.env ? ' (ορίζεται από τη μεταβλητή INVOICEBOOK_PDF_DIR)' : '');
+  document.getElementById('pdfdir-pick-btn').addEventListener('click', async () => {
+    const dir = await window.api.openDir();
+    if (dir) input.value = dir;
+  });
+  document.getElementById('pdfdir-save-btn').addEventListener('click', async () => {
+    const r = await window.api.setPdfDir(input.value);
+    if (!r.ok) status.textContent = r.error;
+  });
+})();
