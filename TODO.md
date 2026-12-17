@@ -56,6 +56,8 @@
 - backup / συγχρονισμός: `\\ds218\ds218\Projects\Invoicebook\backup`
 - PDF: `\\ds218\ds218\Projects\Invoicebook\pdf_store`
 
+**ΠΡΟΟΔΟΣ 2026-12-17:** νυχτερινά OK (MEGA 03:30, USB 04:31). Βήματα 1–3 ΕΓΙΝΑΝ: αντίγραφο `X:\InvoiceBookData\invoicebook.db.bak-pre-phase5-20261217_054007`· PDF X:=NAS (3.638)· βάση στον NAS `Projects\Invoicebook\backup\sync` έκδοση 1 (3.619 τιμολόγια / 13.007 γραμμές / 332 προμηθευτές, περιεχόμενο ίδιο με X:). **Κανονική βάση είναι πλέον του NAS** — καμία καταχώρηση στο X:. Μένουν: βήμα 4 (1ος κύριος), βήμα 5 (αφαίρεση του NAS από το `backup_config.json` του X:).
+
 **Πριν ξεκινήσουμε:** έλεγχος των νυχτερινών (MEGA 03:30 → `last-run.txt`, USB 04:30 → Hyper Backup).
 
 1. (Claude) Αντίγραφο της βάσης στο `X:`.
