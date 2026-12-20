@@ -15,3 +15,6 @@ backend/invoicebook.db.bak*
 
 # Backup destinations config (mega/pcloud/etc.) — machine-specific, shared with intake-tool
 backend/backup_config.json
+
+# διαγνωστική καταγραφή δικαιώματος
+lease_log*.txt

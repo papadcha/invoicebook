@@ -1,7 +1,7 @@
 'use strict';
 
 import { escapeHtml } from './utils.js';
-import { refreshLeaseBanner, leaseAcquire, leaseTakeover, syncLoad, syncPushForce } from './lease.js';
+import { refreshLeaseBanner, leaseAcquire, leaseTakeover, leaseAnswer, leaseGiveUp, leaseHandNow, lockUnlock, lockNow, lockedGuard, syncLoad, syncPushForce } from './lease.js';
 
 // ============================================================
 // GLOBAL STATE
@@ -168,7 +168,7 @@ startup();
 
 // Δικαίωμα καταχώρησης: ένδειξη «μόνο προβολή» + κουμπιά (js/lease.js). Το polling διαβάζει την
 // τελευταία γνωστή κατάσταση χωρίς I/O στον NAS· η ανανέωση τρέχει στη main διεργασία κάθε ~90″.
-Object.assign(window, { leaseAcquire, leaseTakeover, syncLoad, syncPushForce });
+Object.assign(window, { leaseAcquire, leaseTakeover, leaseAnswer, leaseGiveUp, leaseHandNow, lockUnlock, lockNow, lockedGuard, syncLoad, syncPushForce });
 refreshLeaseBanner();
 setInterval(refreshLeaseBanner, 5000);
 
@@ -198,7 +198,12 @@ if (window.api?.onBackupProgress) {
 
   window.api.onBackupProgress((status, data) => {
     bar.style.display = 'flex';
-    if (status === 'start') {
+    if (status === 'wait') {
+      stopTicking();
+      icon.textContent = '⏳';
+      msg.textContent = 'Κλείσιμο εφαρμογής — ανέβασμα βάσης, παρακαλώ περιμένετε…';
+      timerEl.textContent = '';
+    } else if (status === 'start') {
       icon.textContent = '💾';
       msg.textContent = 'Γίνεται αντίγραφο ασφαλείας... παρακαλώ περιμένετε.';
       breakdownEl.textContent = '';
@@ -231,3 +236,27 @@ if (window.api?.onBackupProgress) {
     }
   });
 }
+
+// Σε κλειδωμένο υπολογιστή, τα κουμπιά που ξεκινούν ή ολοκληρώνουν αλλαγή ρωτούν αμέσως για ξεκλείδωμα
+// (αντί να αποτύχει η αλλαγή στο τέλος). Το backend μπλοκάρει ούτως ή άλλως κάθε εγγραφή (fail-closed)·
+// αυτό είναι μόνο η έγκαιρη ειδοποίηση. Κουμπιά προβολής/αναζήτησης/εξαγωγής δεν περιλαμβάνονται.
+const _WRITE_BUTTONS = [
+  // εισαγωγή / καταχώρηση
+  '#new-invoice-btn', '#sup-new-btn', '#pick-file-btn', '#pick-pdfs-btn', '#attach-da-btn',
+  '#stage-rows-btn', '#staging-merge-btn', '#merge-commit-btn', '[data-confirm]', '[data-reject]',
+  // περιήγηση
+  '[data-review-invoice]', '[data-unreview-invoice]', '#edit-invoice-delete-btn',
+  // αποθέματα
+  '[data-allocate]', '[data-edit-alloc]', '[data-delete-alloc]', '[data-merge-pool]', '[data-close-pool]', '[data-undo-bulk]',
+  // εκρηκτικά (καταγράφουν εξαγωγές / αποδείξεις)
+  '#xv-export-btn', '#xv-receipt-btn',
+  // συγχωνεύσεις
+  '#supplier-manual-btn', '#supplier-rename-btn', '#machine-manual-btn', '#desc-preview-btn', '#desc-rule-preview-btn',
+  '#desc-apply-btn', '#desc-rule-apply-btn', '#desc-purge-btn', '#orphan-machine-delete-btn', '#orphan-supplier-delete-btn',
+  '#orphan-pdf-delete-btn', '[data-dismiss]', '[data-preview]', '[data-merge]', '[data-unit-merge]', '[data-unit-dismiss]',
+  '[data-plate-dismiss]', '[data-rule-toggle]',
+].join(',');
+document.addEventListener('click', (e) => {
+  const b = e.target.closest && e.target.closest('button');
+  if (b && b.matches(_WRITE_BUTTONS) && lockedGuard()) { e.preventDefault(); e.stopImmediatePropagation(); }
+}, true);

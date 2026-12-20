@@ -30,6 +30,49 @@ function readPcConfig() {
 const DEFAULT_PDF_DIR = path.join(path.dirname(DB_PATH), 'pdf_store');
 const PDF_STORE_DIR = process.env.INVOICEBOOK_PDF_DIR || readPcConfig().pdfDir || DEFAULT_PDF_DIR;
 
+function writePcConfig(cfg) {
+  fs.writeFileSync(PC_CONFIG_PATH, JSON.stringify(cfg, null, 2), 'utf8');
+}
+
+// Αυτόματες ενημερώσεις από τα GitHub Releases (μόνο στην εγκατεστημένη εφαρμογή): η νέα έκδοση κατεβαίνει
+// στο παρασκήνιο και εγκαθίσταται όταν κλείσει το πρόγραμμα.
+let autoUpdater = null;
+let updateState = { status: 'idle', version: null, error: null };
+
+function setUpdateState(patch) {
+  updateState = { ...updateState, ...patch };
+  mainWindow?.webContents.send('update-state', updateState);
+}
+
+function setupAutoUpdater() {
+  if (!app.isPackaged) return;
+  autoUpdater = require('electron-updater').autoUpdater;
+  autoUpdater.autoDownload = true;
+  autoUpdater.autoInstallOnAppQuit = true;
+  autoUpdater.on('checking-for-update', () => setUpdateState({ status: 'checking', error: null }));
+  autoUpdater.on('update-not-available', () => setUpdateState({ status: 'current' }));
+  autoUpdater.on('update-available', info => setUpdateState({ status: 'downloading', version: info.version }));
+  autoUpdater.on('update-downloaded', info => setUpdateState({ status: 'ready', version: info.version }));
+  autoUpdater.on('error', err => {
+    console.error('[Update]', err.message);
+    if (updateState.status !== 'ready') setUpdateState({ status: 'error', error: err.message });
+  });
+  checkForUpdates();
+  setInterval(checkForUpdates, 4 * 60 * 60 * 1000);
+}
+
+function checkForUpdates() {
+  if (!autoUpdater || ['downloading', 'ready'].includes(updateState.status)) return;
+  autoUpdater.checkForUpdates().catch(() => {});   // το σφάλμα φτάνει και στο on('error')
+}
+
+// Επανεκκίνηση μετά από αλλαγή ρύθμισης του υπολογιστή. Η ενημέρωση δεν πρέπει να τρέξει πάνω στη νέα
+// διεργασία: αναβάλλεται για το επόμενο κανονικό κλείσιμο.
+function relaunchApp() {
+  if (autoUpdater) autoUpdater.autoInstallOnAppQuit = false;
+  setTimeout(() => { app.relaunch(); mainWindow?.close(); }, 300);
+}
+
 // A missing db is NOT silently created empty when an explicit path was given or
 // when running from the repo: on a fresh machine invoicebook.db doesn't come
 // with the git clone, and a new empty db would have the user entering invoices
@@ -181,7 +224,8 @@ const ALLOWED_PYTHON_COMMANDS = new Set([
   'update_allocation', 'delete_allocation', 'merge_bulk_pools',
   'send_heartbeat', 'list_presence', 'get_presence_status', 'whoami',
   'lease_status', 'lease_tick', 'lease_acquire', 'lease_takeover', 'lease_release', 'sync_load', 'sync_push_force',
-  'lease_request_takeover', 'lease_poll', 'lease_close_prepare',
+  'lease_request_takeover', 'lease_poll', 'lease_close_prepare', 'lease_handover_answer', 'lease_give_up', 'lease_hand_now',
+  'lock_status', 'lock_tick', 'lock_unlock', 'lock_relock', 'lock_get_list', 'lock_save_list',
   'export_backup_config', 'preview_backup_config_import', 'apply_backup_config_import', 'set_close_backup_folders_only',
 ]);
 
@@ -196,6 +240,8 @@ const LEASE_POLL_INTERVAL_MS = 5 * 1000;
 function startPresenceHeartbeat() {
   const sendOnce = () => callPython('send_heartbeat')
     .catch(e => console.error('[Presence] heartbeat απέτυχε:', e.message))
+    .then(() => callPython('lock_tick'))                 // λίστα κλειδώματος από τον NAS (πριν το δικαίωμα)
+    .catch(e => console.error('[Lock] ανανέωση απέτυχε:', e.message))
     .then(() => callPython('lease_tick'))
     .catch(e => console.error('[Lease] ανανέωση απέτυχε:', e.message));
   sendOnce();
@@ -289,10 +335,14 @@ function setupIPC() {
     }
     const cfg = readPcConfig();
     if (value) cfg.pdfDir = value; else delete cfg.pdfDir;
-    fs.writeFileSync(PC_CONFIG_PATH, JSON.stringify(cfg, null, 2), 'utf8');
-    setTimeout(() => { app.relaunch(); mainWindow?.close(); }, 300);
+    writePcConfig(cfg);
+    relaunchApp();
     return { ok: true };
   });
+
+  ipcMain.handle('get-app-mode', () => ({ version: app.getVersion(), update: updateState }));
+
+  ipcMain.handle('check-update', () => { checkForUpdates(); return updateState; });
 
   ipcMain.handle('open-dir-dialog', async () => {
     const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow, {
@@ -367,20 +417,29 @@ function createWindow() {
   // προχωράει στο default close αμέσως, αγνοώντας τελείως το async backup logic που
   // ακολουθεί (ήδη διορθωμένο bug στο intake-tool, μην το ξαναγράψεις διαφορετικά).
   let _closeInProgress = false;
+  let _closeStarted = false;
   mainWindow.on('close', (e) => {
     if (_closeInProgress) return;
     e.preventDefault();
+    if (_closeStarted) return;   // δεύτερο πάτημα του Χ όσο τρέχει το κλείσιμο: αγνοείται (αλλιώς διπλό backup)
+    _closeStarted = true;
 
     (async () => {
       // Σειρά κλεισίματος (TODO.md Φάση 3): ανέβασμα βάσης → backup (προαιρετικά ΜΟΝΟ στον NAS) → άφημα δικαιώματος → κλείσιμο.
       //  • αναγνώστης (δεν κρατά το δικαίωμα): κλείνει ΑΜΕΣΩΣ, χωρίς backup — δεν έχει αλλαγές να σώσει·
       //  • αποτυχία ανεβάσματος ή σύγκρουση: το δικαίωμα ΔΕΝ αφήνεται και η εφαρμογή το δείχνει πριν κλείσει.
       let prep = { role: 'single', upload: { ok: true } };
-      try { prep = await callPython('lease_close_prepare'); } catch (err) {
-        console.error('[Lease] close_prepare απέτυχε:', err.message);
+      mainWindow.webContents.send('backup-progress', 'wait');
+      // Κλειδωμένος υπολογιστής (ανάγνωση μόνο): κλείνει ΑΜΕΣΩΣ, χωρίς backup — δεν έχει αλλαγές να σώσει.
+      let locked = false;
+      try { locked = !!(await callPython('lock_status')).locked; } catch {}
+      if (!locked) {
+        try { prep = await callPython('lease_close_prepare'); } catch (err) {
+          console.error('[Lease] close_prepare απέτυχε:', err.message);
+        }
       }
 
-      if (prep.role !== 'viewer') {
+      if (!locked && prep.role !== 'viewer') {
         let hasPaths = false;
         let foldersOnly = false;
         try {
@@ -410,6 +469,7 @@ function createWindow() {
         }
 
         // Άφημα του δικαιώματος (μετά το backup), ώστε να μπορεί να πάρει άλλος αμέσως. Το release ξαναελέγχει το ανέβασμα.
+        mainWindow.webContents.send('backup-progress', 'wait');
         let releaseError = prep.upload && prep.upload.ok === false ? (prep.upload.error || 'Η βάση δεν ανέβηκε στον NAS.') : null;
         if (!releaseError) {
           try {
@@ -452,6 +512,7 @@ app.whenReady().then(() => {
   startBridge();
   createWindow();
   startPresenceHeartbeat();
+  setupAutoUpdater();
 });
 
 app.on('window-all-closed', () => {

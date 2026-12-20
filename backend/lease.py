@@ -4,6 +4,8 @@
 # + 2026-12-15: AUTO_EXPIRE (το δικαίωμα δεν λήγει αυτόματα όταν False) + holder_stale_seconds (περάστηκε στο ExpVault+ v3).
 # + 2026-12-15: ΠΑΡΑΔΟΣΗ ΜΕ ΑΙΤΗΜΑ (request_takeover/poll, takeover_request.json) (περάστηκε στο ExpVault+ v3).
 # + 2026-12-15: προστασία κενής βάσης — load_newer(force), force_push(), σφάλμα guard στο _state['sync'] (περάστηκε στο ExpVault+ v3).
+# + 2026-12-16: ΑΠΟΔΟΧΗ ΠΑΡΑΔΟΣΗΣ από τον κάτοχο (answer_handover, handover_request) (ίδια αλλαγή στο ExpVault+ v3).
+# + 2026-12-20: pull_block — αν δεν φορτωθεί η νεότερη βάση του NAS μετά από ανάληψη, δεν επιτρέπεται εγγραφή· _upload_ok δέχεται 'remote_newer' (ίδια αλλαγή και στα δύο repos).
 """
 lease.py — δικαίωμα καταχώρησης (write lease): ένας μόνο υπολογιστής γράφει κάθε φορά.
 
@@ -45,8 +47,9 @@ LEASE_SUBDIR = 'lease'
 LEASE_FILE = 'lease.json'
 PROBE_FILE = '.probe'
 REQUEST_FILE = 'takeover_request.json'   # αίτημα παράδοσης: γράφεται από τον αναλαμβάνοντα, διαβάζεται από τον κάτοχο
-HANDOVER_TIMEOUT = 20    # δευτερόλεπτα αναμονής για παράδοση πριν την ανάληψη με force (το presync δίχτυ μένει)
-REQUEST_MAX_AGE = 60     # ηλικία αιτήματος (ώρα προορισμού) πάνω από την οποία θεωρείται εγκαταλελειμμένο
+HANDOVER_ANSWER = 45     # δευτερόλεπτα που έχει ο κάτοχος να απαντήσει («Παράδοση» / «Όχι τώρα»)· χωρίς απάντηση παραδίδεται αυτόματα
+HANDOVER_TIMEOUT = 75    # αναμονή του αναλαμβάνοντα πριν την ανάληψη με force (> HANDOVER_ANSWER· το presync δίχτυ μένει)
+REQUEST_MAX_AGE = 90     # ηλικία αιτήματος (ώρα προορισμού) πάνω από την οποία θεωρείται εγκαταλελειμμένο
 TTL_SECONDS = 300        # χωρίς ανανέωση πάνω από αυτό = «παλιό» δικαίωμα (το heartbeat ανανεώνει κάθε ~90s)
 # AUTO_EXPIRE=True (προεπιλογή, όπως το ExpVault+): ένα δικαίωμα χωρίς ανανέωση > TTL_SECONDS θεωρείται ελεύθερο και
 # το παίρνει όποιος το ζητήσει. AUTO_EXPIRE=False (ορίζεται από το bridge της εφαρμογής, π.χ. InvoiceBook): το δικαίωμα
@@ -61,12 +64,32 @@ RELEASE_REQUIRES_UPLOAD = False
 _TOKEN = uuid.uuid4().hex   # ξεχωριστό ανά διεργασία bridge
 _state = {'mode': None, 'lost': False, 'holder': None, 'error': None,
           'destinations': [], 'checked': None,
-          'sync': None, 'sync_block': False, 'data_version': 0, 'acquired': None, 'holder_stale': None,
-          'handover': None,      # αναλαμβάνων: {'status': waiting|done|forced, 'holder', 'to', 'started'}
+          'sync': None, 'sync_block': False, 'pull_block': False, 'data_version': 0, 'acquired': None, 'holder_stale': None,
+          'handover': None,      # αναλαμβάνων: {'status': waiting|done|forced|refused, 'holder', 'to', 'started'}
+          'handover_request': None,  # κάτοχος: αίτημα που περιμένει απάντηση {'from', 'id', 'deadline'}
+          'declined': None,      # κάτοχος που απάντησε «Όχι τώρα»: {'to', 'from'} — υπενθύμιση με «Παράδοση τώρα»
           'handover_in': None}   # κάτοχος που παρέδωσε: {'to': ετικέτα αναλαμβάνοντα}
 
 
 # ── βοηθητικά ────────────────────────────────────────────────────────────────
+
+def _log(msg: str):
+    """Μικρό αρχείο καταγραφής δίπλα στη βάση (lease_log.txt) για διάγνωση του δικαιώματος. Ποτέ δεν πετάει σφάλμα."""
+    try:
+        f = Path(dbsync.LOCAL_STATE).parent / 'lease_log.txt'
+        if f.exists() and f.stat().st_size > 500_000:
+            os.replace(f, f.with_name('lease_log.old.txt'))
+        with open(f, 'a', encoding='utf-8') as fh:
+            fh.write(f"{datetime.now().isoformat(sep=' ', timespec='seconds')} {msg}\n")
+    except Exception:
+        pass
+
+
+def _refusal_name(req: dict) -> str:
+    """Νέο όνομα για κάθε άρνηση: ένα αρχείο που ξαναγράφεται μπορεί να διαβαστεί παλιό από την cache του SMB."""
+    stamp = ''.join(ch for ch in str(req.get('requested', '')) if ch.isdigit())
+    return f"takeover_refused_{str(req.get('token', ''))[:12]}_{stamp}.json"
+
 
 def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec='seconds')
@@ -224,6 +247,8 @@ def _read_all() -> list:
 
 
 def _remember(mode: str, holder=None, reads=None, error=None):
+    if (mode, holder, error) != (_state['mode'], _state['holder'], _state['error']):
+        _log(f"κατάσταση: {mode} holder={holder} error={error}")
     _state['mode'] = mode
     if mode == 'mine':
         _state['handover_in'] = None
@@ -243,6 +268,13 @@ def _handover_public():
             'elapsed': int(time.monotonic() - h['started']), 'timeout': HANDOVER_TIMEOUT}
 
 
+def _request_public():
+    p = _state['handover_request']
+    if not p or _state['mode'] != 'mine':
+        return None
+    return {'from': p['from'], 'id': p['id'], 'remaining': max(0, int(p['deadline'] - time.monotonic()))}
+
+
 def _public() -> dict:
     return {
         # None = δεν έχει γίνει ακόμα ο πρώτος έλεγχος στην εκκίνηση → 'checking' (όχι 'free': δεν το έχουμε επαληθεύσει)
@@ -254,12 +286,15 @@ def _public() -> dict:
         'destinations': _state['destinations'],
         'sync': _state['sync'],
         'sync_block': _state['sync_block'],
+        'pull_block': _state['pull_block'],
         'data_version': _state['data_version'],
         'checked': _state['checked'],
         'ttl_seconds': TTL_SECONDS,
         'holder_stale_seconds': _state.get('holder_stale'),
         'handover': _handover_public(),
         'handover_in': _state['handover_in'],
+        'handover_request': _request_public(),
+        'declined': _state['declined'] if _state['mode'] == 'mine' else None,
     }
 
 
@@ -268,7 +303,7 @@ def _public() -> dict:
 def can_write() -> bool:
     if not presence._destinations():
         return True                 # ένας υπολογιστής χωρίς προορισμούς: κανένας έλεγχος
-    return _state['mode'] == 'mine' and not _state['sync_block']
+    return _state['mode'] == 'mine' and not _state['sync_block'] and not _state['pull_block']
 
 
 def get_status() -> dict:
@@ -381,6 +416,7 @@ def _sync_step():
       • κάτοχος με τοπικές αλλαγές → ανέβασμα (σε κάθε κύκλο, ~90s)."""
     try:
         st = dbsync.check()
+        r = None
         if st['status'] == 'remote_newer':
             r = dbsync.pull()
             if r.get('ok'):
@@ -388,6 +424,12 @@ def _sync_step():
             st = dbsync.check()
         mode = _state['mode']
         _state['sync_block'] = (mode == 'mine' and st['status'] == 'conflict')
+        # Νεότερη βάση στον NAS που ΔΕΝ φορτώθηκε (αποτυχία λήψης/προστασία) ενώ κρατάμε το δικαίωμα: δεν
+        # επιτρέπεται εγγραφή πάνω στην παλιά τοπική βάση (θα χάνονταν οι αλλαγές του προηγούμενου κατόχου).
+        # Διαφορετικό από το sync_block: δεν υπάρχουν τοπικές αλλαγές, άρα το δικαίωμα μπορεί να αφεθεί.
+        _state['pull_block'] = (mode == 'mine' and st['status'] == 'remote_newer')
+        if _state['pull_block']:
+            st = {**st, 'pull_error': (r or {}).get('error') or 'Η νεότερη βάση του NAS δεν φορτώθηκε.'}
         if mode == 'mine' and not _state['sync_block'] and st['status'] in ('in_sync', 'no_remote') \
                 and st.get('pending'):
             pr = dbsync.push()
@@ -462,6 +504,8 @@ def _delete_requests():
     for d in _req_dests():
         try:
             (_folder_dir(d) / REQUEST_FILE).unlink(missing_ok=True)
+            for f in _folder_dir(d).glob('takeover_refused_*.json'):
+                f.unlink(missing_ok=True)
         except Exception:
             pass
 
@@ -478,6 +522,7 @@ def request_takeover() -> dict:
     to_holder = (ev.get('live_other') or {}).get('holder')
     if not to_holder or _write_request(me, to_holder) == 0:
         return acquire(force=True)            # χωρίς φάκελο NAS για αίτημα: όπως πριν
+    _log(f"αίτημα παράδοσης προς {to_holder}")
     _state['handover'] = {'status': 'waiting', 'holder': ev['holder'], 'to': to_holder,
                           'started': time.monotonic()}
     return _public()
@@ -486,9 +531,20 @@ def request_takeover() -> dict:
 def _handover_step():
     """Αναλαμβάνων: περιμένει να αδειάσει το δικαίωμα ή λήγει το timeout."""
     h = _state['handover']
-    if not h or h['status'] != 'waiting':
+    if not h or h['status'] not in ('waiting', 'refused'):
         return
     me = _me()
+    if h['status'] == 'refused':
+        # μόνο φάκελοι NAS (φθηνή ανάγνωση σε κάθε κύκλο)
+        for d in _req_dests():
+            lz = _read_one(d).get('lease') or {}
+            if lz.get('holder') == me['holder']:
+                _acquire()
+                if _state['mode'] == 'mine':
+                    h['status'] = 'done'
+                    _sync_step()
+                return
+        return
     reads = _read_all()
     ev = _evaluate(reads, me)
     if ev['mode'] == 'mine':
@@ -496,7 +552,13 @@ def _handover_step():
     elif ev['mode'] == 'free':
         _acquire()
         h['status'] = 'done' if _state['mode'] == 'mine' else 'waiting'
+    elif _request_refused(me):
+        _log(f"διαβάστηκε άρνηση στα {int(time.monotonic() - h['started'])}s")
+        h['status'] = 'refused'             # «Όχι τώρα»: καμία αναγκαστική ανάληψη
+        _delete_requests()
+        return
     elif time.monotonic() - h['started'] >= HANDOVER_TIMEOUT:
+        _log(f"ΑΝΑΓΚΑΣΤΙΚΗ ανάληψη: καμία απάντηση σε {HANDOVER_TIMEOUT}s")
         _acquire(force=True)
         h['status'] = 'forced'
     else:
@@ -506,33 +568,144 @@ def _handover_step():
         _sync_step()
 
 
-def _holder_step():
-    """Κάτοχος: αν υπάρχει φρέσκο αίτημα για μένα, ανεβάζει τη βάση, αφήνει το δικαίωμα και περνά σε «μόνο προβολή»."""
-    if _state['mode'] != 'mine':
-        return
-    me = _me()
+def _request_refused(me: dict) -> bool:
+    for d in _req_dests():
+        req, _ = _read_request(d)
+        try:
+            if req and req.get('token') == _TOKEN and req.get('from') == me['holder'] \
+                    and (req.get('refused') or (_folder_dir(d) / _refusal_name(req)).exists()):
+                return True
+        except Exception as e:
+            _log(f"αποτυχία ανάγνωσης άρνησης: {e}")
+    return False
+
+
+def _pending_request(me: dict):
+    """(dest, αίτημα, ηλικία) του πρώτου φρέσκου και αναπάντητου αιτήματος προς εμένα, αλλιώς None."""
     for d in _req_dests():
         req, age = _read_request(d)
-        if not req or req.get('to') != me['holder'] or req.get('token') == _TOKEN:
+        if not req or req.get('to') != me['holder'] or req.get('token') == _TOKEN or req.get('refused'):
             continue
         if age is None or age >= REQUEST_MAX_AGE:
             continue
-        if not _state['sync_block']:
-            r = dbsync.push()
-            if not _upload_ok(r):
-                # Η βάση δεν ανέβηκε (π.χ. προστασία/NAS): ΔΕΝ γίνεται παράδοση — ο αναλαμβάνων θα
-                # περάσει από το timeout με force και το presync.
-                _state['error'] = 'Αίτημα παράδοσης: η βάση δεν ανέβηκε — ' + str(r.get('error'))
-                return
-        reads = _read_all()
-        for dd, rr in reads:
-            if rr['ok'] and (rr.get('lease') or {}).get('holder') == me['holder']:
-                _delete_one(dd)
-        _delete_requests()
-        _state['lost'] = True                 # δεν ξαναπαίρνει αυτόματα — μόνο με ρητή απόκτηση
-        _state['handover_in'] = {'to': req.get('from_label')}
-        _remember('other', req.get('from_label'), reads)
+        try:
+            if (_folder_dir(d) / _refusal_name(req)).exists():
+                continue
+        except Exception:
+            pass
+        return d, req, age
+    return None
+
+
+def _hand_over(me: dict, req: dict):
+    """Ανεβάζει τη βάση, αφήνει το δικαίωμα και περνά σε «μόνο προβολή»."""
+    if not _state['sync_block']:
+        r = dbsync.push()
+        if not _upload_ok(r):
+            # Η βάση δεν ανέβηκε (π.χ. προστασία/NAS): ΔΕΝ γίνεται παράδοση — ο αναλαμβάνων θα
+            # περάσει από το timeout με force και το presync.
+            _state['error'] = 'Αίτημα παράδοσης: η βάση δεν ανέβηκε — ' + str(r.get('error'))
+            return
+    reads = _read_all()
+    for dd, rr in reads:
+        if rr['ok'] and (rr.get('lease') or {}).get('holder') == me['holder']:
+            _delete_one(dd)
+    _log(f"παράδοση σε {req.get('from')}")
+    _delete_requests()
+    _state['handover_request'] = None
+    _state['declined'] = None
+    _state['lost'] = True                 # δεν ξαναπαίρνει αυτόματα — μόνο με ρητή απόκτηση
+    _state['handover_in'] = {'to': req.get('from_label')}
+    _remember('other', req.get('from_label'), reads)
+
+
+def _holder_step():
+    """Κάτοχος: φρέσκο αίτημα → το δείχνει στο UI· αν δεν απαντηθεί σε HANDOVER_ANSWER″, παραδίδει."""
+    if _state['mode'] != 'mine':
+        _state['handover_request'] = None
         return
+    me = _me()
+    found = _pending_request(me)
+    if not found:
+        _state['handover_request'] = None
+        return
+    _, req, age = found
+    rid = f"{req.get('token')}|{req.get('requested')}"
+    p = _state['handover_request']
+    if not p or p['id'] != rid:
+        _state['handover_request'] = {'from': req.get('from_label'), 'id': rid,
+                                      'deadline': time.monotonic() + max(0, HANDOVER_ANSWER - age)}
+        _log(f"λήφθηκε αίτημα από {req.get('from')} (ηλικία {int(age)}s)")
+    elif time.monotonic() >= p['deadline']:
+        _hand_over(me, req)
+
+
+def answer_handover(accept: bool) -> dict:
+    """Η απάντηση του κατόχου στο αίτημα: «Παράδοση» (accept) ή «Όχι τώρα»."""
+    if _state['mode'] != 'mine':
+        return _public()
+    me = _me()
+    found = _pending_request(me)
+    if not found:
+        _state['handover_request'] = None
+        return _public()
+    _, req, _age = found
+    if accept:
+        _hand_over(me, req)
+        return _public()
+    for d in _req_dests():
+        try:
+            ld = _folder_dir(d)
+            ld.mkdir(parents=True, exist_ok=True)
+            (ld / _refusal_name(req)).write_text('refused', encoding='utf-8')
+            _log(f"«Όχι τώρα» προς {req.get('from')} — γράφτηκε {_refusal_name(req)}")
+        except Exception as e:
+            _state['error'] = str(e)
+            _log(f"αποτυχία εγγραφής άρνησης: {e}")
+    _state['declined'] = {'to': req.get('from'), 'from': req.get('from_label')}
+    _state['handover_request'] = None
+    return _public()
+
+
+def give_up(to: str = None, to_label: str = None) -> dict:
+    """Ο κάτοχος αφήνει το δικαίωμα χωρίς να κλείσει την εφαρμογή. Πρώτα ανεβαίνει η βάση· αν αποτύχει,
+    το δικαίωμα ΔΕΝ αφήνεται (release_error). Με `to` το δικαίωμα γράφεται απευθείας σε εκείνον."""
+    if _state['mode'] != 'mine':
+        return _public()
+    r = {'ok': False, 'error': 'Υπάρχει νεότερη βάση στον NAS (σύγκρουση).'}
+    if not _state['sync_block']:
+        try:
+            r = dbsync.push()
+        except Exception as e:
+            r = {'ok': False, 'error': str(e)}
+    if not _upload_ok(r):
+        out = _public()
+        out['release_error'] = 'Η βάση δεν ανέβηκε στον NAS — το δικαίωμα δεν αφέθηκε: ' + str(r.get('error'))
+        return out
+    me = _me()
+    reads = _read_all()
+    if to:
+        computer, _, user = to.partition('__')
+        _write_all(reads, {'holder': to, 'user': user, 'computer': computer}, _now_iso())
+    else:
+        for d, rr in reads:
+            if rr['ok'] and (rr.get('lease') or {}).get('holder') == me['holder']:
+                _delete_one(d)
+    _delete_requests()
+    _state['handover_request'] = None
+    _state['declined'] = None
+    _state['lost'] = True                 # δεν το ξαναπαίρνει αυτόματα
+    _state['handover_in'] = {'to': to_label} if to else None
+    _remember('other' if to else 'free', to_label, reads)
+    return _public()
+
+
+def hand_now() -> dict:
+    """«Παράδοση τώρα» σε εκείνον που πήρε προηγουμένως «Όχι τώρα»."""
+    p = _state['declined']
+    if not p:
+        return _public()
+    return give_up(p['to'], p['from'])
 
 
 def poll() -> dict:
@@ -561,7 +734,8 @@ def force_push() -> dict:
 def _upload_ok(r: dict) -> bool:
     """Το αποτέλεσμα του dbsync.push() σημαίνει ότι η βάση του NAS είναι ενημερωμένη: ανέβηκε, ή ήδη συγχρονισμένη,
     ή δεν υπάρχει φάκελος NAS για συγχρονισμό. ΟΧΙ: «skipped» επειδή ο NAS δεν απαντά (status 'unreachable')."""
-    return bool(r.get('ok')) or r.get('status') in ('in_sync', 'disabled')
+    # 'remote_newer': ο NAS έχει νεότερη βάση και δεν υπάρχουν τοπικές αλλαγές (αλλιώς θα ήταν 'conflict') — δεν χάνεται τίποτα
+    return bool(r.get('ok')) or r.get('status') in ('in_sync', 'disabled', 'remote_newer')
 
 
 def close_prepare() -> dict:

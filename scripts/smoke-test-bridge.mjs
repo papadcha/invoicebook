@@ -11,12 +11,12 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ib-smoke-'));
 const nas = path.join(tmp, 'nas');
 fs.mkdirSync(path.join(nas, 'pdf_store'), { recursive: true });
 
-function start(name) {
+function start(name, extraEnv = {}) {
   const dir = path.join(tmp, name);
-  fs.mkdirSync(dir);
+  fs.mkdirSync(dir, { recursive: true });
   const p = spawn(exe, [], { cwd: dir, env: { ...process.env, INVOICEBOOK_DATA_DIR: dir,
     INVOICES_DB_PATH: path.join(dir, 'invoicebook.db'), INVOICEBOOK_PDF_DIR: path.join(nas, 'pdf_store'),
-    COMPUTERNAME: name } });
+    COMPUTERNAME: name, INVOICEBOOK_LOCK: 'off', ...extraEnv } });
   let buf = '', n = 0, err = '';
   const waiting = new Map();
   let ready;
@@ -72,6 +72,62 @@ try {
     items: [{ description: 'ΔΟΚΙΜΗ', quantity: 1, unit_price: 1, line_total: 1 }] });
   const merged = fs.readdirSync(path.join(nas, 'pdf_store')).filter(f => f.endsWith('.pdf'));
   check(merged.length === 1, 'ένωση πολυσέλιδων PDF (pypdf) στον φάκελο PDF του NAS');
+  // Κλείδωμα υπολογιστών: ο διαχειριστής (PIN) κλειδώνει τον PC-C· εκείνος δεν παίρνει το δικαίωμα, ο χρήστης
+  // τον ξεκλειδώνει χωρίς PIN, και το ξανακλείδωμα ανεβάζει τη βάση και αφήνει το δικαίωμα.
+  await A.call('lease_release');
+  const host = os.hostname();
+  const rejects = async (p, cmd, payload, label) => check((await p.call(cmd, payload).then(() => '', e => e.message)) !== '', label);
+  await rejects(A, 'lock_save_list', { computers: [] }, 'λίστα κλειδώματος: χωρίς PIN δεν αποθηκεύεται');
+  await A.call('lock_save_list', { new_pin: '1234', lock_after_minutes: 30, computers: [{ computer: host, locked: true }] });
+  await rejects(A, 'lock_save_list', { pin: '9999', computers: [] }, 'λίστα κλειδώματος: λάθος PIN απορρίπτεται');
+  fs.mkdirSync(path.join(tmp, 'PC-C'));
+  fs.writeFileSync(path.join(tmp, 'PC-C', 'backup_config.json'), JSON.stringify({ paths: [nas], max_keep: 3 }));
+  const C = start('PC-C', { INVOICEBOOK_LOCK: 'on' });
+  try {
+    check((await C.call('lock_status')).locked, 'κλειδωμένος υπολογιστής: ανοίγει κλειδωμένος');
+    const st = await C.call('lease_tick');
+    check(!st.can_write && st.mode !== 'mine', 'κλειδωμένος: δεν παίρνει το ελεύθερο δικαίωμα');
+    check((await C.call('get_suppliers')).some(s => s.name === NAME), 'κλειδωμένος: βλέπει τη βάση του NAS');
+    for (const [cmd, payload] of [['add_supplier', { name: 'Χ' }], ['lease_acquire', {}], ['lease_takeover', {}],
+      ['save_backup_config', { paths: [] }], ['run_backup', {}]]) {
+      await rejects(C, cmd, payload, `κλειδωμένος: απορρίπτεται η ${cmd}`);
+    }
+    await C.call('lock_unlock');
+    check((await C.call('lease_status')).can_write, 'ξεκλείδωμα χωρίς PIN: παίρνει το δικαίωμα');
+    await C.call('add_supplier', { name: 'ΞΕΚΛΕΙΔΩΜΕΝΟΣ' });
+    const rl = await C.call('lock_relock');
+    check(rl.locked && !rl.error, 'ξανακλείδωμα: κλειδώνει και ανεβάζει τη βάση');
+    check(!(await C.call('lease_status')).can_write, 'ξανακλείδωμα: αφήνει το δικαίωμα');
+    await A.call('lease_tick');
+    check((await A.call('get_suppliers')).some(s => s.name === 'ΞΕΚΛΕΙΔΩΜΕΝΟΣ'), 'η καταχώρηση του ξεκλειδωμένου έφτασε στον NAS');
+    // Ξεκλείδωμα χωρίς καμία καταχώρηση + NAS που δεν απαντά: δεν υπάρχει τίποτα να χαθεί, άρα κλειδώνει κανονικά.
+    await A.call('lease_release');
+    await C.call('lock_unlock');
+    check((await C.call('lease_status')).can_write, 'ξεκλείδωμα χωρίς αλλαγές: παίρνει το δικαίωμα');
+    fs.renameSync(nas, nas + '-off');
+    try {
+      const r2 = await C.call('lock_relock');
+      check(r2.locked && !r2.error, 'NAS εκτός σύνδεσης και καμία αλλαγή: κλειδώνει χωρίς σφάλμα');
+    } finally { fs.renameSync(nas + '-off', nas); }
+  } finally { await C.stop(); }
+
+  // Ανάληψη όταν η λήψη της νεότερης βάσης αποτυγχάνει: ο νέος κάτοχος ΔΕΝ γράφει πάνω στην παλιά τοπική βάση.
+  await A.call('lease_acquire');
+  await A.call('add_supplier', { name: 'ΠΡΙΝ ΤΗΝ ΑΝΑΛΗΨΗ' });
+  const rel = await A.call('lease_release');
+  check(!rel.release_error, 'ο προηγούμενος κάτοχος ανεβάζει και αφήνει το δικαίωμα');
+  const nasDb = path.join(nas, 'sync', 'invoicebook_current.db');
+  const good = fs.readFileSync(nasDb);
+  fs.writeFileSync(nasDb, Buffer.from('δεν είναι βάση sqlite'));
+  try {
+    const tk = await B.call('lease_takeover');
+    check(tk.pull_block && !tk.can_write, 'ανάληψη με αποτυχία λήψης: μπλοκάρει την εγγραφή');
+    check((await B.call('add_supplier', { name: 'ΠΑΝΩ ΣΤΗΝ ΠΑΛΙΑ' }).then(() => '', e => e.message)) !== '', 'ανάληψη με αποτυχία λήψης: απορρίπτεται η καταχώρηση');
+  } finally { fs.writeFileSync(nasDb, good); }
+  const sl = await B.call('sync_load');
+  check(sl.load_result?.ok && sl.can_write && !sl.pull_block, 'μετά τη φόρτωση της νεότερης βάσης επιτρέπεται η εγγραφή');
+  check((await B.call('get_suppliers')).some(x => x.name === 'ΠΡΙΝ ΤΗΝ ΑΝΑΛΗΨΗ'), 'ο νέος κάτοχος βλέπει τις αλλαγές του προηγούμενου');
+  await B.call('add_supplier', { name: 'ΜΕΤΑ ΤΗΝ ΑΝΑΛΗΨΗ' });
   console.log('SMOKE TEST OK');
 } catch (e) {
   console.error(e.message);

@@ -47,12 +47,14 @@ backup.DATA_DIR = os.path.dirname(DB_PATH)
 import presence
 import lease
 import dbsync
+import computers
 
 # Το δικαίωμα καταχώρησης ΔΕΝ λήγει αυτόματα: μένει στον κάτοχο μέχρι κλείσιμο ή παράδοση (κανόνας χρήστη,
 # TODO.md «ΑΠΟΦΑΣΗ ΣΧΕΔΙΑΣΜΟΥ»)· κάτοχος που χάθηκε → ρητό αίτημα παράδοσης + αναγκαστική ανάληψη μετά το timeout.
 lease.AUTO_EXPIRE = False
 # Κλείσιμο: αποτυχία ανεβάσματος της βάσης (ή σύγκρουση) = το δικαίωμα ΔΕΝ αφήνεται (TODO.md Φάση 3).
 lease.RELEASE_REQUIRES_UPLOAD = True
+computers.start()      # κλειδωμένος υπολογιστής: δεν παίρνει το δικαίωμα μόνος του (πριν τον πρώτο κύκλο)
 
 
 def _schema_check(path):
@@ -84,7 +86,8 @@ _ALWAYS_ALLOWED = {
     # lease / presence
     'whoami', 'send_heartbeat', 'list_presence', 'get_presence_status',
     'lease_tick', 'lease_status', 'lease_acquire', 'lease_takeover', 'lease_release', 'sync_load', 'sync_push_force',
-    'lease_request_takeover', 'lease_poll', 'lease_close_prepare',
+    'lease_request_takeover', 'lease_poll', 'lease_close_prepare', 'lease_handover_answer', 'lease_give_up', 'lease_hand_now',
+    'lock_status', 'lock_tick', 'lock_unlock', 'lock_relock', 'lock_get_list', 'lock_save_list',   # κλείδωμα υπολογιστών (computers.py)
     # δεν γράφουν στη βάση: εξαγωγές/αναφορές σε αρχείο, ρυθμίσεις backup του PC
     'generate_efk_report', 'expvault_export_preview',
     'save_backup_config', 'set_backup_enabled', 'delete_remote', 'run_pdf_archive_now',
@@ -95,14 +98,28 @@ _ALWAYS_ALLOWED = {
 # Ρητά ΜΠΛΟΚΑΡΙΖΟΝΤΑΙ (γράφουν στη βάση): expvault_export_write / expvault_import_receipt_load
 # (καταγράφουν εξαγωγές), restore_backup, restore_pdf_store, κάθε add_/update_/delete_/merge_/confirm_/...
 
+# Κλείδωμα υπολογιστή (backend/computers.py): ο κλειδωμένος υπολογιστής δεν παίρνει ΠΟΤΕ το δικαίωμα καταχώρησης
+# και δεν αλλάζει τίποτα — ούτε βάση, ούτε προορισμούς, ούτε αντίγραφα. Φορτώνει όμως τη νεότερη βάση.
+# Ο χρήστης τον ξεκλειδώνει με lock_unlock· ξανακλειδώνει μόνος του (κλείσιμο, αδράνεια, ή εντολή διαχειριστή).
+_LOCKED_ALLOWED = {
+    'whoami', 'send_heartbeat', 'list_presence', 'get_presence_status',
+    'lease_tick', 'lease_status', 'lease_poll', 'lease_close_prepare', 'lease_release', 'sync_load',
+    'generate_efk_report', 'expvault_export_preview', 'export_backup_config',
+    'lock_status', 'lock_tick', 'lock_unlock', 'lock_relock', 'lock_get_list', 'lock_save_list',
+}
+
 
 def _blocked_in_view_only(cmd):
+    if computers.is_locked():
+        return not (cmd in _LOCKED_ALLOWED or cmd.startswith(_READ_PREFIXES))
     if cmd in _ALWAYS_ALLOWED or cmd.startswith(_READ_PREFIXES):
         return False
     return not lease.can_write()
 
 
 def _view_only_message():
+    if computers.is_locked():
+        return 'Ο υπολογιστής είναι κλειδωμένος (ανάγνωση μόνο) — πάτα «Ξεκλείδωμα» για να καταχωρήσεις. Η αλλαγή δεν έγινε.'
     st = lease.get_status()
     if st['mode'] == 'other' and st['holder']:
         return f"Μόνο προβολή — το δικαίωμα καταχώρησης το έχει ο {st['holder']}. Η αλλαγή δεν έγινε."
@@ -194,6 +211,7 @@ def handle(cmd, payload):
     payload = payload or {}
     if _blocked_in_view_only(cmd):
         raise ValueError(_view_only_message())
+    computers.note_activity(cmd)
 
     # ── ΠΡΟΜΗΘΕΥΤΕΣ ──────────────────────────────────────────────────────────
     if cmd == 'get_suppliers':
@@ -249,6 +267,24 @@ def handle(cmd, payload):
     if cmd == 'lease_tick':
         return lease.tick()
 
+    if cmd == 'lock_status':
+        return computers.status()
+
+    if cmd == 'lock_tick':
+        return computers.tick()
+
+    if cmd == 'lock_unlock':
+        return computers.unlock()
+
+    if cmd == 'lock_relock':
+        return computers.relock()
+
+    if cmd == 'lock_get_list':
+        return computers.get_list()
+
+    if cmd == 'lock_save_list':
+        return computers.save_list(payload)
+
     if cmd == 'lease_acquire':
         return lease.acquire()
 
@@ -260,6 +296,15 @@ def handle(cmd, payload):
 
     if cmd == 'lease_request_takeover':
         return lease.request_takeover()
+
+    if cmd == 'lease_handover_answer':
+        return lease.answer_handover(bool((payload or {}).get('accept')))
+
+    if cmd == 'lease_give_up':
+        return lease.give_up()
+
+    if cmd == 'lease_hand_now':
+        return lease.hand_now()
 
     if cmd == 'lease_poll':
         return lease.poll()

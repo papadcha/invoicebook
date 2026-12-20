@@ -422,3 +422,75 @@ loadBackupSettings();
     if (!r.ok) status.textContent = r.error;
   });
 })();
+
+// ── ΛΕΙΤΟΥΡΓΙΑ (ανάγνωση μόνο / PIN) ΚΑΙ ΕΚΔΟΣΗ ────────────────────────────
+function showUpdate(version, u) {
+  const el = document.getElementById('update-text');
+  if (!el) return;
+  const extra = {
+    checking: 'γίνεται έλεγχος…',
+    current: 'είναι η τελευταία',
+    downloading: `κατεβαίνει η ${u.version}…`,
+    ready: `η ${u.version} θα εγκατασταθεί όταν κλείσεις το πρόγραμμα`,
+    error: 'δεν ήταν δυνατός ο έλεγχος για νεότερη',
+  }[u.status];
+  el.textContent = `InvoiceBook ${version}` + (extra ? ` — ${extra}` : '');
+}
+
+(async () => {
+  const $ = id => document.getElementById(id);
+  const mode = await window.api.getAppMode();
+  const status = $('lock-status');
+  let rows = [];
+
+  const nowText = r => r.writing ? (r.locked ? '🔓 ξεκλείδωτος — γράφει' : '✏️ γράφει') : '';
+  // Η στήλη «Τώρα» ανανεώνεται μόνη της (χωρίς να πειράζει ό,τι πληκτρολογεί ο διαχειριστής)
+  setInterval(async () => {
+    if (!document.getElementById('lock-table') || !document.querySelector('.lock-now')) return;
+    const l = await window.pyCall('lock_get_list').catch(() => null);
+    if (!l || !l.rows) return;
+    document.querySelectorAll('.lock-now').forEach(td => {
+      const r = l.rows.find(x => x.computer === td.dataset.computer);
+      td.textContent = r ? nowText(r) : '';
+    });
+  }, 10000);
+
+  const draw = () => {
+    $('lock-table').innerHTML = '<div class="table-wrap"><table><thead><tr><th>Υπολογιστής</th><th>Όνομα</th><th>Κλειδωμένος</th><th>Τώρα</th><th>Τελευταία φορά</th></tr></thead><tbody>' +
+      rows.map((r, i) => `<tr><td>${escapeHtml(r.computer)}${r.me ? ' <b>(αυτός)</b>' : ''}</td>` +
+        `<td><input type="text" data-i="${i}" class="lock-label" value="${escapeHtml(r.label || '')}" style="width:160px;"></td>` +
+        `<td><input type="checkbox" data-i="${i}" class="lock-check" ${r.locked ? 'checked' : ''}>${r.listed ? '' : ' <span class="muted-sm">(νέος)</span>'}</td>` +
+        `<td class="lock-now" data-computer="${escapeHtml(r.computer)}">${nowText(r)}</td>` +
+        `<td class="muted-sm">${r.last_seen ? new Date(r.last_seen).toLocaleString('el-GR') : '—'}</td></tr>`).join('') + '</tbody></table></div>';
+    document.querySelectorAll('.lock-check').forEach(el => el.addEventListener('change', () => { rows[+el.dataset.i].locked = el.checked; }));
+    document.querySelectorAll('.lock-label').forEach(el => el.addEventListener('input', () => { rows[+el.dataset.i].label = el.value; }));
+  };
+
+  const load = async () => {
+    const l = await window.pyCall('lock_get_list');
+    if (!l) { status.textContent = 'Δεν ήταν δυνατή η ανάγνωση της λίστας.'; return; }
+    rows = l.rows;
+    $('lock-minutes').value = l.lock_after_minutes;
+    $('lock-pin').style.display = l.pin_set ? '' : 'none';
+    $('lock-newpin').placeholder = l.pin_set ? 'Νέο PIN (προαιρετικά, για αλλαγή)' : 'Όρισε PIN (4–12 ψηφία)';
+    status.textContent = !l.has_folder ? 'Δεν έχει οριστεί φάκελος NAS στα αντίγραφα ασφαλείας — η λίστα δεν μπορεί να αποθηκευτεί.'
+      : l.updated ? `Τελευταία αλλαγή: ${new Date(l.updated).toLocaleString('el-GR')} από ${l.updated_from}.`
+      : 'Δεν υπάρχει ακόμα λίστα στον NAS — όλοι οι υπολογιστές ανοίγουν κλειδωμένοι. Όρισε PIN και ποιοι είναι ελεύθεροι.';
+    draw();
+  };
+  await load();
+
+  $('lock-save-btn').addEventListener('click', async () => {
+    try {
+      await window.pyCallStrict('lock_save_list', { pin: $('lock-pin').value, new_pin: $('lock-newpin').value,
+        lock_after_minutes: $('lock-minutes').value, computers: rows });
+      $('lock-pin').value = $('lock-newpin').value = '';
+      await load();
+      status.textContent = 'Αποθηκεύτηκε. Οι υπολογιστές το παίρνουν σε περίπου 90″. ' + status.textContent;
+    } catch (e) { status.textContent = e.message; }
+  });
+
+  showUpdate(mode.version, mode.update);
+  window.api.onUpdateState(u => showUpdate(mode.version, u));
+  $('update-check-btn').addEventListener('click', async () => showUpdate(mode.version, await window.api.checkUpdate()));
+})();

@@ -13,7 +13,7 @@ a = Analysis(
     datas=datas,
     # πολλά modules/βιβλιοθήκες γίνονται import μέσα σε συναρτήσεις — δηλώνονται ρητά
     hiddenimports=[
-        'database', 'backup', 'presence', 'lease', 'dbsync', 'delivery_notes', 'efk_report',
+        'database', 'backup', 'presence', 'lease', 'dbsync', 'computers', 'delivery_notes', 'efk_report',
         'expvault_export', 'expvault_materials', 'nitrochem_pdf', 'sqlite3',
     ] + collect_submodules('reportlab') + collect_submodules('openpyxl') + collect_submodules('pypdf'),
     excludes=['tkinter', 'matplotlib', 'numpy', 'PyQt5', 'wx'],

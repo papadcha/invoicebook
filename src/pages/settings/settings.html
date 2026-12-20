@@ -4,6 +4,32 @@
 </div>
 
 <div class="card">
+  <div class="card-title">Υπολογιστές — κλείδωμα</div>
+  <p class="muted-sm">
+    Ένας <b>κλειδωμένος</b> υπολογιστής ανοίγει σε ανάγνωση μόνο· ο χρήστης πατά «Ξεκλείδωμα» όταν θέλει να καταχωρήσει και
+    ξανακλειδώνει μόνος του στο κλείσιμο ή μετά από ώρα χωρίς ενέργεια. Η λίστα αποθηκεύεται στον NAS (φάκελος <code>admin</code>)
+    και αλλάζει μόνο με το PIN του διαχειριστή. Υπολογιστής που δεν είναι στη λίστα ανοίγει κλειδωμένος.
+  </p>
+  <div id="lock-table"></div>
+  <div class="picker-row" style="margin:12px 0 8px; align-items:center;">
+    <label for="lock-minutes" style="margin:0;">Ξανακλειδώνει μετά από</label>
+    <input type="number" id="lock-minutes" min="1" max="600" style="width:80px;"> <span>λεπτά χωρίς ενέργεια</span>
+  </div>
+  <div class="picker-row" style="margin-bottom:8px;">
+    <input type="password" id="lock-pin" inputmode="numeric" maxlength="12" placeholder="PIN διαχειριστή" style="max-width:170px;">
+    <input type="password" id="lock-newpin" inputmode="numeric" maxlength="12" placeholder="Νέο PIN (4–12 ψηφία)" style="max-width:190px;">
+    <button type="button" class="btn btn-outline btn-sm" id="lock-save-btn">Αποθήκευση</button>
+  </div>
+  <p id="lock-status" class="muted-sm"></p>
+</div>
+
+<div class="card">
+  <div class="card-title">Έκδοση</div>
+  <p id="update-text" class="muted-sm"></p>
+  <button type="button" class="btn btn-outline btn-sm" id="update-check-btn">Έλεγχος για ενημέρωση</button>
+</div>
+
+<div class="card">
   <div class="card-title">Φάκελος PDF (σε αυτόν τον υπολογιστή)</div>
   <p class="muted-sm">
     Πού φυλάσσονται τα PDF των παραστατικών. Για κοινή χρήση από πολλούς υπολογιστές διάλεξε τον φάκελο

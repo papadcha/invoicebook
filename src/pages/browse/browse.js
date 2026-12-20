@@ -555,6 +555,7 @@ async function openEditInvoice(invoiceId) {
 // Καλύπτει ό,τι έκανε το παλιό, πλέον καταργημένο tab «Τιμολόγια» (βλ. TODO/DONE),
 // απλώς σπάνια χρειάζεται -- η πλειονότητα των τιμολογίων μπαίνει μέσω Εισαγωγή.
 function openNewInvoice() {
+  if (window.lockedGuard && window.lockedGuard()) return;
   pendingNewPdfPath = null;
   currentPdfFilename = null;
   document.getElementById('edit-invoice-modal-title').textContent = 'Νέο Τιμολόγιο';

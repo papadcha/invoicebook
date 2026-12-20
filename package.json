@@ -1,6 +1,6 @@
 {
   "name": "invoicebook",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Καταχώρηση και παρακολούθηση τιμολογίων προμηθευτών",
   "main": "main.js",
   "author": "papadcha",
@@ -17,6 +17,13 @@
   },
   "build": {
     "appId": "com.papadcha.invoicebook",
+    "artifactName": "InvoiceBook-Setup-${version}.${ext}",
+    "publish": {
+      "provider": "github",
+      "owner": "papadcha",
+      "repo": "invoicebook",
+      "releaseType": "release"
+    },
     "productName": "InvoiceBook",
     "asar": false,
     "files": [
@@ -49,5 +56,8 @@
       "perMachine": false,
       "allowToChangeInstallationDirectory": true
     }
+  },
+  "dependencies": {
+    "electron-updater": "^6.8.11"
   }
 }
