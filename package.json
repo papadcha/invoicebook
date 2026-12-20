@@ -1,6 +1,6 @@
 {
   "name": "invoicebook",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Καταχώρηση και παρακολούθηση τιμολογίων προμηθευτών",
   "main": "main.js",
   "author": "papadcha",
