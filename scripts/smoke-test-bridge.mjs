@@ -8,14 +8,18 @@ import path from 'node:path';
 
 const exe = path.resolve(process.argv[2] || 'dist/bridge/bridge.exe');
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ib-smoke-'));
-const nas = path.join(tmp, 'nas');
-fs.mkdirSync(path.join(nas, 'pdf_store'), { recursive: true });
+// Όπως στον πραγματικό NAS: ο φάκελος backup και ο φάκελος PDF είναι ΑΔΕΛΦΙΑ μέσα στον ίδιο γονικό (nasRoot).
+const nasRoot = path.join(tmp, 'nas');
+const nas = path.join(nasRoot, 'backup');
+const pdfDir = path.join(nasRoot, 'pdf_store');
+fs.mkdirSync(nas, { recursive: true });
+fs.mkdirSync(pdfDir, { recursive: true });
 
 function start(name, extraEnv = {}) {
   const dir = path.join(tmp, name);
   fs.mkdirSync(dir, { recursive: true });
   const p = spawn(exe, [], { cwd: dir, env: { ...process.env, INVOICEBOOK_DATA_DIR: dir,
-    INVOICES_DB_PATH: path.join(dir, 'invoicebook.db'), INVOICEBOOK_PDF_DIR: path.join(nas, 'pdf_store'),
+    INVOICES_DB_PATH: path.join(dir, 'invoicebook.db'), INVOICEBOOK_PDF_DIR: pdfDir,
     COMPUTERNAME: name, INVOICEBOOK_LOCK: 'off', ...extraEnv } });
   let buf = '', n = 0, err = '';
   const waiting = new Map();
@@ -51,6 +55,94 @@ const NAME = 'ΔΟΚΙΜΑΣΤΙΚΟΣ ΠΡΟΜΗΘΕΥΤΗΣ Άλφα';
 const A = start('PC-A'), B = start('PC-B');
 try {
   await A.call('save_backup_config', { paths: [nas], max_keep: 3 });
+  // Φάκελος PDF και φάκελοι backup: ούτε ίδιοι ούτε ο ένας μέσα στον άλλο (βλ. backup.folder_conflict)
+  {
+    const cfgPaths = async () => (await A.call('get_backup_config')).paths;
+    const listing = d => fs.readdirSync(d).sort().join('|');
+    const rejectsSave = async (paths, label) => {
+      const r = await A.call('save_backup_config', { paths, max_keep: 3 }).then(() => '', e => e.message);
+      check(r.includes('ΔΕΝ αποθηκεύτηκαν'), 'απορρίπτεται backup σε ' + label);
+      check(JSON.stringify(await cfgPaths()) === JSON.stringify([nas]), 'η ρύθμιση δεν άλλαξε μετά την απόρριψη (' + label + ')');
+    };
+    await rejectsSave([nasRoot], 'γονικό φάκελο που περιέχει το pdf_store (το περιστατικό 2026-12-17)');
+    await rejectsSave([nasRoot + '\\'], 'γονικό φάκελο με τελική κάθετο');
+    await rejectsSave([nasRoot.toUpperCase()], 'γονικό φάκελο με άλλα κεφαλαία/πεζά');
+    await rejectsSave([pdfDir], 'τον ίδιο τον φάκελο PDF');
+    await rejectsSave([path.join(pdfDir, 'backup')], 'φάκελο μέσα στον φάκελο PDF');
+    await rejectsSave([path.join(nas, '..', 'pdf_store')], 'τον φάκελο PDF μέσω ..');
+    await rejectsSave([nas, nasRoot], 'λίστα με έναν σωστό και έναν συγκρουόμενο προορισμό');
+    await A.call('save_backup_config', { paths: [nas, nas + '2', 'mega:invoicebook-backup'], max_keep: 3 });
+    check((await cfgPaths()).length === 3, 'επιτρέπονται: αδελφός φάκελος, φάκελος με κοινό πρόθεμα (backup2), rclone remote');
+    await A.call('save_backup_config', { paths: [nas], max_keep: 3 });
+    check((await A.call('get_backup_config')).conflicts.length === 0, 'σωστή ρύθμιση: καμία σύγκρουση');
+    const bad = await A.call('check_pdf_dir', { dir: path.join(nas, 'pdfs') });
+    check(!bad.ok && bad.errors.length === 1, 'check_pdf_dir: φάκελος PDF μέσα στον προορισμό backup απορρίπτεται');
+    check(!(await A.call('check_pdf_dir', { dir: nas })).ok, 'check_pdf_dir: φάκελος PDF ίδιος με τον προορισμό backup απορρίπτεται');
+    check((await A.call('check_pdf_dir', { dir: pdfDir })).ok, 'check_pdf_dir: ο σωστός φάκελος PDF επιτρέπεται');
+
+    // «Φάκελος InvoiceBook στον NAS»: ένας γονικός φάκελος → παράγονται <γονικός>/pdf_store και <γονικός>/backup
+    const nas2 = path.join(tmp, 'nas2');
+    const badNas = async (dir, label) => { const r = await A.call('check_nas_dir', { dir }); check(!r.ok && r.errors.length > 0, 'φάκελος NAS: απορρίπτεται ' + label); };
+    await badNas(nas, 'φάκελος που τελειώνει σε «backup» (λάθος επίπεδο)');
+    await badNas(pdfDir, 'φάκελος που τελειώνει σε «pdf_store» (λάθος επίπεδο)');
+    await badNas(nas + '\\', 'το «backup» με τελική κάθετο');
+    await badNas(path.join(tmp, 'δεν-υπάρχει'), 'φάκελος που δεν υπάρχει');
+    await badNas('relative\\path', 'σχετική διαδρομή');
+    await badNas('mega:invoicebook', 'rclone remote');
+    await badNas('', 'κενό');
+    fs.mkdirSync(nas2);
+    const nr = await A.call('set_nas_dir', { dir: nas2 });
+    check(nr.ok === false && nr.need_create.length === 2 && !fs.existsSync(path.join(nas2, 'backup')), 'φάκελος NAS χωρίς υποφακέλους: ζητά επιβεβαίωση και δεν δημιουργεί τίποτα');
+    await A.call('save_backup_config', { paths: [nas, 'mega:invoicebook-backup'], max_keep: 3 });
+    const cr = await A.call('set_nas_dir', { dir: nas2, create: true });
+    check(cr.ok && fs.existsSync(path.join(nas2, 'backup')) && fs.existsSync(path.join(nas2, 'pdf_store')), 'με επιβεβαίωση: δημιουργούνται backup και pdf_store');
+    const c1 = await A.call('get_backup_config');
+    check(c1.paths[0] === path.join(nas2, 'backup') && c1.paths.length === 3 && c1.paths.includes(nas) && c1.paths.includes('mega:invoicebook-backup'),
+      'ο παραγόμενος προορισμός μπαίνει πρώτος, οι υπόλοιποι (NAS, rclone) μένουν');
+    check(c1.nas_dir === nas2 && c1.conflicts.length === 0, 'η ρύθμιση φακέλου NAS αποθηκεύτηκε χωρίς συγκρούσεις');
+    const rmv = await A.call('save_backup_config', { paths: [nas], max_keep: 3 }).then(() => '', e => e.message);
+    check(rmv.includes('ορίζεται από τον «Φάκελο InvoiceBook στον NAS»'), 'ο παραγόμενος προορισμός δεν αφαιρείται από τη λίστα');
+    await A.call('save_backup_config', { paths: [...c1.paths, nas + '3'], max_keep: 3 });
+    check((await A.call('get_backup_config')).paths.length === 4, 'με τον παραγόμενο προορισμό μέσα, η αποθήκευση άλλων αλλαγών επιτρέπεται');
+    const nr2 = await A.call('set_nas_dir', { dir: nasRoot });
+    const c2 = await A.call('get_backup_config');
+    check(nr2.ok && c2.paths[0] === nas && !c2.paths.includes(path.join(nas2, 'backup')) && c2.paths.filter(x => x === nas).length === 1,
+      'αλλαγή γονικού: ο παλιός παραγόμενος προορισμός αντικαθίσταται, χωρίς διπλότυπα');
+    await A.call('save_backup_config', { paths: [...c2.paths, path.join(nas2, 'pdf_store', 'sub')], max_keep: 3 });
+    const cx = await A.call('check_nas_dir', { dir: nas2 });
+    check(!cx.ok && cx.errors.some(e => e.includes('pdf_store')), 'χειροκίνητος προορισμός μέσα στον παραγόμενο φάκελο PDF: απορρίπτεται ο γονικός');
+    await A.call('clear_nas_dir');
+    const c3 = await A.call('get_backup_config');
+    check(!c3.nas_dir && c3.paths.includes(nas), 'καθάρισμα: φεύγει μόνο η σύνδεση με τον γονικό, οι προορισμοί μένουν');
+    await A.call('save_backup_config', { paths: [nas], max_keep: 3 });
+    check(JSON.stringify(await cfgPaths()) === JSON.stringify([nas]), 'η ρύθμιση επανήλθε για τα επόμενα βήματα');
+
+    // Εισαγωγή ρυθμίσεων με συγκρουόμενη διαδρομή
+    const exp = path.join(tmp, 'export.json');
+    await A.call('export_backup_config', { path: exp });
+    const ej = JSON.parse(fs.readFileSync(exp, 'utf8')); ej.paths = [nasRoot];
+    fs.writeFileSync(exp, JSON.stringify(ej));
+    const pv = await A.call('preview_backup_config_import', { path: exp });
+    check(pv.paths.length === 1 && !pv.paths[0].ok, 'προεπισκόπηση εισαγωγής: η συγκρουόμενη διαδρομή σημαίνεται ως μη έγκυρη');
+    const ap = await A.call('apply_backup_config_import', { path: exp, selected_paths: [nasRoot], apply_settings: true }).then(() => '', e => e.message);
+    check(ap.includes('ΔΕΝ εφαρμόστηκε') && JSON.stringify(await cfgPaths()) === JSON.stringify([nas]), 'εισαγωγή ρυθμίσεων: απορρίπτεται και η ρύθμιση μένει ως είχε');
+
+    // Ήδη αποθηκευμένη κακή ρύθμιση (π.χ. από παλιά έκδοση): η εκτέλεση backup ΔΕΝ γράφει ΤΙΠΟΤΑ
+    const cfgFile = path.join(tmp, 'PC-A', 'backup_config.json');
+    const good = fs.readFileSync(cfgFile);
+    fs.writeFileSync(cfgFile, JSON.stringify({ paths: [nasRoot], max_keep: 3, enabled: true }));
+    try {
+      const before = { root: listing(nasRoot), pdf: listing(pdfDir), bk: listing(nas) };
+      check((await A.call('get_backup_config')).conflicts.length === 1, 'αποθηκευμένη κακή ρύθμιση: εμφανίζεται ως σύγκρουση');
+      const rb = await A.call('run_backup', { reason: 'smoke' });
+      check(rb.ok === false && rb.results[0].skipped === 'conflict', 'αποθηκευμένη κακή ρύθμιση: το backup παραλείπει τον προορισμό');
+      check(before.root === listing(nasRoot) && before.pdf === listing(pdfDir) && before.bk === listing(nas),
+        'αποθηκευμένη κακή ρύθμιση: δεν γράφτηκε κανένα αρχείο σε γονικό/pdf_store/backup');
+      const pa = await A.call('run_pdf_archive_now');
+      check(before.root === listing(nasRoot) && before.pdf === listing(pdfDir), 'αποθηκευμένη κακή ρύθμιση: ούτε το αρχείο PDF (zip) γράφτηκε');
+    } finally { fs.writeFileSync(cfgFile, good); }
+    check(JSON.stringify(await cfgPaths()) === JSON.stringify([nas]), 'η σωστή ρύθμιση επανήλθε');
+  }
   await A.call('lease_tick');
   await A.call('add_supplier', { name: NAME, vat_number: null, notes: '' });
   check((await A.call('get_suppliers')).some(s => s.name === NAME), 'ελληνικά πήγαινε-έλα και σχήμα βάσης');
@@ -70,7 +162,7 @@ try {
   await A.call('merge_documents', { staging_ids: [], pdf_paths_in_order: pdfs,
     header: { supplier_name: NAME, doc_number: '1', doc_date: '2026-01-15' },
     items: [{ description: 'ΔΟΚΙΜΗ', quantity: 1, unit_price: 1, line_total: 1 }] });
-  const merged = fs.readdirSync(path.join(nas, 'pdf_store')).filter(f => f.endsWith('.pdf'));
+  const merged = fs.readdirSync(pdfDir).filter(f => f.endsWith('.pdf'));
   check(merged.length === 1, 'ένωση πολυσέλιδων PDF (pypdf) στον φάκελο PDF του NAS');
   // Κλείδωμα υπολογιστών: ο διαχειριστής (PIN) κλειδώνει τον PC-C· εκείνος δεν παίρνει το δικαίωμα, ο χρήστης
   // τον ξεκλειδώνει χωρίς PIN, και το ξανακλείδωμα ανεβάζει τη βάση και αφήνει το δικαίωμα.

@@ -28,7 +28,10 @@ function readPcConfig() {
   try { return JSON.parse(fs.readFileSync(PC_CONFIG_PATH, 'utf8')); } catch { return {}; }
 }
 const DEFAULT_PDF_DIR = path.join(path.dirname(DB_PATH), 'pdf_store');
-const PDF_STORE_DIR = process.env.INVOICEBOOK_PDF_DIR || readPcConfig().pdfDir || DEFAULT_PDF_DIR;
+// «Φάκελος InvoiceBook στον NAS» (pc_config.nasDir): ο φάκελος PDF παράγεται ως <γονικός>\pdf_store (και ο προορισμός backup ως
+// <γονικός>\backup, βλ. backend/backup.py `set_nas_dir`) — πάντα αδέλφια, ώστε να μην μπλέκονται.
+function nasPdfDir(cfg) { return cfg.nasDir ? path.join(cfg.nasDir, 'pdf_store') : ''; }
+const PDF_STORE_DIR = process.env.INVOICEBOOK_PDF_DIR || nasPdfDir(readPcConfig()) || readPcConfig().pdfDir || DEFAULT_PDF_DIR;
 
 function writePcConfig(cfg) {
   fs.writeFileSync(PC_CONFIG_PATH, JSON.stringify(cfg, null, 2), 'utf8');
@@ -216,7 +219,7 @@ const ALLOWED_PYTHON_COMMANDS = new Set([
   'add_invoice_from_data', 'update_invoice_from_data', 'delete_invoice_item', 'split_invoice_item',
   'expvault_export_preview', 'expvault_export_write', 'expvault_import_receipt_load',
   'generate_efk_report',
-  'get_backup_config', 'run_backup', 'save_backup_config', 'set_backup_enabled',
+  'get_backup_config', 'run_backup', 'save_backup_config', 'set_backup_enabled', 'check_pdf_dir',
   'list_backups', 'restore_backup', 'list_pdf_archives', 'run_pdf_archive_now',
   'restore_pdf_store', 'list_rclone_remotes', 'list_remotes_detail', 'delete_remote',
   'list_manual_snapshots', 'prune_manual_snapshots',
@@ -324,14 +327,54 @@ function setupIPC() {
 
   ipcMain.handle('get-pdf-dir', () => ({
     current: PDF_STORE_DIR, default: DEFAULT_PDF_DIR, saved: readPcConfig().pdfDir || '',
-    env: !!process.env.INVOICEBOOK_PDF_DIR,
+    env: !!process.env.INVOICEBOOK_PDF_DIR, nasDir: readPcConfig().nasDir || '',
   }));
 
-  // Αποθηκεύει τον φάκελο PDF (κενό = προεπιλογή) και ξανανοίγει την εφαρμογή για να ισχύσει.
-  ipcMain.handle('set-pdf-dir', (event, dir) => {
+  // «Φάκελος InvoiceBook στον NAS»: ένας γονικός φάκελος, παράγονται <γονικός>\pdf_store και <γονικός>\backup.
+  // Κενό = επιστροφή στη χειροκίνητη ρύθμιση (οι τρέχοντες προορισμοί/φάκελος PDF μένουν όπως είναι). create=true: δημιουργία των υποφακέλων που λείπουν.
+  ipcMain.handle('set-nas-dir', async (event, dir, create) => {
     const value = String(dir || '').trim();
+    if (process.env.INVOICEBOOK_PDF_DIR) {
+      return { ok: false, error: 'Ο φάκελος PDF ορίζεται από τη μεταβλητή περιβάλλοντος INVOICEBOOK_PDF_DIR — δεν αλλάζει από εδώ.' };
+    }
+    const cfg = readPcConfig();
+    try {
+      if (!value) {
+        if (!cfg.nasDir) return { ok: true };
+        await callPython('clear_nas_dir');
+        cfg.pdfDir = nasPdfDir(cfg);           // τα PDF συνεχίζουν να βρίσκονται στον ίδιο φάκελο
+        delete cfg.nasDir;
+        writePcConfig(cfg);
+        relaunchApp();
+        return { ok: true };
+      }
+      const r = await callPython('set_nas_dir', { dir: value, create: !!create });
+      if (!r || !r.ok) return { ok: false, needCreate: (r && r.need_create) || [], error: '' };
+      delete cfg.pdfDir;                         // ο φάκελος PDF παράγεται πια από τον γονικό
+      cfg.nasDir = value;
+      writePcConfig(cfg);
+      relaunchApp();
+      return { ok: true, backup: r.backup, pdf: r.pdf, created: r.created || [] };
+    } catch (e) {
+      return { ok: false, error: e.message };
+    }
+  });
+
+  // Αποθηκεύει τον φάκελο PDF (κενό = προεπιλογή) και ξανανοίγει την εφαρμογή για να ισχύσει.
+  ipcMain.handle('set-pdf-dir', async (event, dir) => {
+    const value = String(dir || '').trim();
+    if (readPcConfig().nasDir) {
+      return { ok: false, error: 'Ο φάκελος PDF ορίζεται από τον «Φάκελο InvoiceBook στον NAS». Άλλαξέ τον ή καθάρισέ τον πρώτα από εκεί.' };
+    }
     if (value && (!path.isAbsolute(value) || !fs.existsSync(value) || !fs.statSync(value).isDirectory())) {
       return { ok: false, error: `Ο φάκελος δεν βρέθηκε: ${value}` };
+    }
+    // Ο φάκελος PDF δεν πρέπει να είναι ίδιος με φάκελο backup ούτε ο ένας μέσα στον άλλο (fail-closed: αν ο έλεγχος αποτύχει, δεν αλλάζει)
+    try {
+      const chk = await callPython('check_pdf_dir', { dir: value });
+      if (!chk || !chk.ok) return { ok: false, error: 'Ο φάκελος PDF δεν αποθηκεύτηκε: ' + ((chk && chk.errors) || []).join(' ') };
+    } catch (e) {
+      return { ok: false, error: 'Δεν ήταν δυνατός ο έλεγχος του φακέλου PDF — δεν αποθηκεύτηκε: ' + e.message };
     }
     const cfg = readPcConfig();
     if (value) cfg.pdfDir = value; else delete cfg.pdfDir;

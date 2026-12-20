@@ -30,6 +30,22 @@
 </div>
 
 <div class="card">
+  <div class="card-title">Φάκελος InvoiceBook στον NAS (σε αυτόν τον υπολογιστή)</div>
+  <p class="muted-sm">
+    Δώσε <b>μόνο τον γονικό φάκελο</b> (π.χ. <code>\\ds218\ds218\Projects\Invoicebook</code>). Από αυτόν παράγονται μόνα τους
+    ο φάκελος PDF <code>\pdf_store</code> και ο προορισμός backup/συγχρονισμού <code>\backup</code> — πάντα δίπλα-δίπλα, ώστε να μη μπλέκονται.
+    Οι υποφάκελοι που λείπουν δημιουργούνται μόνο με δική σου επιβεβαίωση. Κενό = χειροκίνητη ρύθμιση (παρακάτω). Η αλλαγή δεν μετακινεί αρχεία·
+    η εφαρμογή ξανανοίγει για να ισχύσει.
+  </p>
+  <div class="picker-row" style="margin-bottom:8px;">
+    <input type="text" id="nasdir-input" placeholder="π.χ. \\ds218\ds218\Projects\Invoicebook" style="flex:1; min-width:280px;">
+    <button type="button" class="btn btn-outline btn-sm" id="nasdir-pick-btn">📁 Επιλογή</button>
+    <button type="button" class="btn btn-outline btn-sm" id="nasdir-save-btn">Αποθήκευση και επανεκκίνηση</button>
+  </div>
+  <p id="nasdir-status" class="muted-sm"></p>
+</div>
+
+<div class="card">
   <div class="card-title">Φάκελος PDF (σε αυτόν τον υπολογιστή)</div>
   <p class="muted-sm">
     Πού φυλάσσονται τα PDF των παραστατικών. Για κοινή χρήση από πολλούς υπολογιστές διάλεξε τον φάκελο
@@ -60,6 +76,7 @@
   <p class="muted-sm" id="bk-disabled-note" style="display:none; margin-bottom:12px;">
     Απενεργοποιημένο εδώ — οι προορισμοί παρακάτω μένουν αποθηκευμένοι, απλά δεν τρέχει backup στο κλείσιμο σε αυτό το μηχάνημα. Άλλα μηχανήματα με τον ίδιο κώδικα δεν επηρεάζονται.
   </p>
+  <div id="bk-conflicts" class="muted-sm" style="display:none;color:var(--danger);margin-bottom:8px;"></div>
   <div id="bk-paths-list"></div>
   <button type="button" class="btn btn-outline btn-sm" id="bk-add-path-btn">+ Προορισμός</button>
   <div class="form-row" style="margin-top:16px; max-width:220px;">

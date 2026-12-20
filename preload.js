@@ -11,6 +11,7 @@ contextBridge.exposeInMainWorld('api', {
   openLocalFile:  (filePath)       => ipcRenderer.invoke('open-local-file', filePath),
   openDir:        ()               => ipcRenderer.invoke('open-dir-dialog'),
   getPdfDir:      ()               => ipcRenderer.invoke('get-pdf-dir'),
+  setNasDir:      (dir, create)    => ipcRenderer.invoke('set-nas-dir', dir, create),
   setPdfDir:      (dir)            => ipcRenderer.invoke('set-pdf-dir', dir),
   getAppMode:     ()               => ipcRenderer.invoke('get-app-mode'),
   checkUpdate:    ()               => ipcRenderer.invoke('check-update'),

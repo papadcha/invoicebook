@@ -237,6 +237,8 @@ input.plate-warn { border-color: var(--warning); background: #fff8e6; }
 .modal-overlay { display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.5); z-index: 200; align-items: center; justify-content: center; }
 .modal-overlay.open { display: flex; }
 .modal { background: white; border-radius: 10px; padding: 28px; width: 90%; max-width: 720px; max-height: 90vh; overflow-y: auto; }
+/* Μακριές διαδρομές (χωρίς κενά) σε μηνύματα επιβεβαίωσης: σπάνε αντί να φουσκώνουν το παράθυρο με οριζόντια μπάρα */
+#confirm-msg { overflow-wrap: anywhere; }
 .modal-title { font-size: 16px; font-weight: 600; color: var(--navy2); margin-bottom: 20px; padding-bottom: 12px; border-bottom: 1px solid var(--border); }
 .modal-actions { display: flex; gap: 10px; justify-content: flex-end; margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--border); }
 

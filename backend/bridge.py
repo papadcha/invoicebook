@@ -90,7 +90,7 @@ _ALWAYS_ALLOWED = {
     'lock_status', 'lock_tick', 'lock_unlock', 'lock_relock', 'lock_get_list', 'lock_save_list',   # κλείδωμα υπολογιστών (computers.py)
     # δεν γράφουν στη βάση: εξαγωγές/αναφορές σε αρχείο, ρυθμίσεις backup του PC
     'generate_efk_report', 'expvault_export_preview',
-    'save_backup_config', 'set_backup_enabled', 'delete_remote', 'run_pdf_archive_now',
+    'save_backup_config', 'set_backup_enabled', 'delete_remote', 'run_pdf_archive_now', 'check_pdf_dir', 'check_nas_dir', 'set_nas_dir', 'clear_nas_dir',
     'export_backup_config', 'apply_backup_config_import', 'set_close_backup_folders_only',   # μόνο τοπικό backup_config.json
     # run_backup: το χειροκίνητο backup επιτρέπεται και σε αναγνώστη (το backup-on-close του αναγνώστη παραλείπεται από το main.js)
     'run_backup',
@@ -104,7 +104,7 @@ _ALWAYS_ALLOWED = {
 _LOCKED_ALLOWED = {
     'whoami', 'send_heartbeat', 'list_presence', 'get_presence_status',
     'lease_tick', 'lease_status', 'lease_poll', 'lease_close_prepare', 'lease_release', 'sync_load',
-    'generate_efk_report', 'expvault_export_preview', 'export_backup_config',
+    'generate_efk_report', 'expvault_export_preview', 'export_backup_config', 'check_pdf_dir', 'check_nas_dir',
     'lock_status', 'lock_tick', 'lock_unlock', 'lock_relock', 'lock_get_list', 'lock_save_list',
 }
 
@@ -553,6 +553,18 @@ def handle(cmd, payload):
 
     if cmd == 'set_close_backup_folders_only':
         return backup.set_close_backup_folders_only(bool(payload.get('enabled')))
+
+    if cmd == 'check_nas_dir':
+        return backup.check_nas_dir(payload.get('dir'))
+
+    if cmd == 'set_nas_dir':
+        return backup.set_nas_dir(payload.get('dir'), bool(payload.get('create')))
+
+    if cmd == 'clear_nas_dir':
+        return backup.clear_nas_dir()
+
+    if cmd == 'check_pdf_dir':
+        return backup.check_pdf_dir(payload.get('dir'))
 
     if cmd == 'save_backup_config':
         return backup.save_config(payload.get('paths') or [], payload.get('max_keep', 20))

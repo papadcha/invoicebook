@@ -115,8 +115,168 @@ def _unreachable_error(folder: str):
         return f'Ο NAS «{host}» δεν είναι προσβάσιμος — ελέγξτε το δίκτυο ή το Tailscale.'
 
 
+# ── Προστασία: ο φάκελος PDF και οι φάκελοι backup δεν πρέπει να είναι ίδιοι ή ο ένας μέσα στον άλλο ──────────
+# Ιστορικό (2026-12-17): ως προορισμός backup μπήκε ο γονικός φάκελος του NAS (`...\Invoicebook`, κομμένος από email·
+# ο σωστός ήταν `...\Invoicebook\backup`) που περιέχει ΚΑΙ το pdf_store. Το backup αντέγραψε το pdf_store σε `<προορισμός>\pdf_store`,
+# δηλαδή πάνω στον ίδιο τον φάκελο-πηγή: ~33 GB μέσα στον εαυτό του. Τώρα απορρίπτεται κάθε ρύθμιση (και εκτέλεση) όπου
+# προορισμός == φάκελος PDF, ο προορισμός περιέχει τον φάκελο PDF, ή ο προορισμός βρίσκεται μέσα στον φάκελο PDF.
+# Οι προορισμοί rclone (`remote:path`) δεν είναι τοπικές διαδρομές και δεν συγκρίνονται.
+
+def _canon_dir(p):
+    """Κανονική μορφή τοπικής/UNC διαδρομής για σύγκριση (πεζά/κεφαλαία, κάθετοι, `..`, αντιστοιχισμένοι δίσκοι/junctions).
+    None = κενή ή rclone remote."""
+    p = str(p or '').strip()
+    if not p or _is_rclone(p):
+        return None
+    r = None
+    try:
+        # Ένας NAS που δεν απαντά δεν πρέπει να κολλήσει τον έλεγχο (το realpath θα περίμενε το timeout του SMB)
+        if not _unreachable_error(p):
+            r = os.path.realpath(p)
+    except Exception:
+        r = None
+    if r is None:
+        r = os.path.abspath(p)
+    if os.name == 'nt':
+        r = r.replace('/', '\\')
+        if r.upper().startswith('\\\\?\\UNC\\'):
+            r = '\\\\' + r[8:]
+        elif r.startswith('\\\\?\\'):
+            r = r[4:]
+    r = os.path.normcase(r)
+    return r.rstrip('\\/') or r
+
+
+def _dir_relation(a, b):
+    """'same' | 'b_in_a' (το b είναι μέσα στο a) | 'a_in_b' | None — σύγκριση ανά τμήμα διαδρομής, όχι ανά πρόθεμα
+    (ο `...\\backup2` ΔΕΝ είναι μέσα στον `...\\backup`)."""
+    ca, cb = _canon_dir(a), _canon_dir(b)
+    if not ca or not cb:
+        return None
+    if ca == cb:
+        return 'same'
+    if cb.startswith(ca + os.sep):
+        return 'b_in_a'
+    if ca.startswith(cb + os.sep):
+        return 'a_in_b'
+    return None
+
+
+def folder_conflict(pdf_dir, dest):
+    """Μήνυμα σφάλματος αν ο φάκελος backup `dest` συγκρούεται με τον φάκελο PDF `pdf_dir`, αλλιώς None."""
+    rel = _dir_relation(dest, pdf_dir)          # a = προορισμός, b = φάκελος PDF
+    if rel == 'same':
+        return f'Ο φάκελος backup «{dest}» είναι ο ίδιος με τον φάκελο PDF.'
+    if rel == 'b_in_a':
+        return (f'Ο φάκελος backup «{dest}» περιέχει τον φάκελο PDF («{pdf_dir}») — το backup θα αντέγραφε το pdf_store μέσα στον εαυτό του. '
+                'Δώσε τον ειδικό φάκελο backup (π.χ. ...\\backup), όχι τον γονικό.')
+    if rel == 'a_in_b':
+        return f'Ο φάκελος backup «{dest}» βρίσκεται μέσα στον φάκελο PDF («{pdf_dir}»).'
+    return None
+
+
+def folder_conflicts(pdf_dir, paths):
+    """Όλα τα μηνύματα σύγκρουσης για μια λίστα προορισμών."""
+    out = []
+    for d in paths or []:
+        m = folder_conflict(pdf_dir, d)
+        if m:
+            out.append(m)
+    return out
+
+
+def check_pdf_dir(new_dir) -> dict:
+    """Για τη ρύθμιση «Φάκελος PDF»: ελέγχει τον υποψήφιο φάκελο έναντι των τρεχόντων προορισμών backup.
+    Κενό = ο προεπιλεγμένος (`pdf_store` δίπλα στη βάση)."""
+    d = str(new_dir or '').strip() or os.path.join(os.path.dirname(str(DB_PATH)), 'pdf_store')
+    errs = folder_conflicts(d, [p for p in (_load().get('paths') or []) if p])
+    return {'ok': not errs, 'errors': errs, 'dir': d}
+
+
+# ── «Φάκελος InvoiceBook στον NAS»: ένας γονικός φάκελος, οι υπόλοιποι παράγονται ────────────────────────────
+# Αντί να δίνονται χωριστά φάκελος PDF και φάκελος backup (και να μπορούν να μπλεχτούν — βλ. παραπάνω), ο χρήστης δίνει
+# ΜΟΝΟ τον γονικό (`...\Invoicebook`) και παράγονται `<γονικός>\pdf_store` (PDF) και `<γονικός>\backup` (backup/συγχρονισμός).
+# Είναι πάντα αδέλφια. Η θέση του φακέλου PDF ζει στο pc_config.json (main.js)· εδώ ζει ο παραγόμενος προορισμός backup
+# (`nas_backup`) ώστε να αντικαθίσταται καθαρά όταν αλλάζει ο γονικός.
+NAS_PDF_SUBDIR = 'pdf_store'
+NAS_BACKUP_SUBDIR = 'backup'
+_NAS_RESERVED = {NAS_PDF_SUBDIR, NAS_BACKUP_SUBDIR}
+
+
+def _nas_derived(nas_dir: str) -> dict:
+    return {'backup': os.path.join(nas_dir, NAS_BACKUP_SUBDIR), 'pdf': os.path.join(nas_dir, NAS_PDF_SUBDIR)}
+
+
+def check_nas_dir(nas_dir) -> dict:
+    """Έλεγχος υποψήφιου γονικού φακέλου (χωρίς καμία αλλαγή): {ok, errors, missing, backup, pdf}."""
+    d = str(nas_dir or '').strip()
+    errs, missing = [], []
+    if not d:
+        return {'ok': False, 'errors': ['Δώσε τον φάκελο.'], 'missing': [], 'backup': None, 'pdf': None}
+    if _is_rclone(d) or not os.path.isabs(d):
+        return {'ok': False, 'errors': [f'«{d}» δεν είναι πλήρης διαδρομή φακέλου (π.χ. \\\\NAS\\share\\Invoicebook).'],
+                'missing': [], 'backup': None, 'pdf': None}
+    leaf = os.path.basename(d.rstrip('\\/')).lower()
+    if leaf in _NAS_RESERVED:
+        errs.append(f'Ο φάκελος «{d}» τελειώνει σε «{leaf}» — δώσε τον ΓΟΝΙΚΟ φάκελο (αυτόν που περιέχει τους φακέλους backup και pdf_store), '
+                    'όχι έναν από αυτούς.')
+    der = _nas_derived(d)
+    net = _unreachable_error(d)
+    if net:
+        errs.append(net)
+    elif not os.path.isdir(d):
+        errs.append(f'Ο φάκελος «{d}» δεν βρέθηκε (δεν δημιουργείται αυτόματα).')
+    else:
+        missing = [n for n in (NAS_BACKUP_SUBDIR, NAS_PDF_SUBDIR) if not os.path.isdir(os.path.join(d, n))]
+    # οι υπόλοιποι (χειροκίνητοι) τοπικοί προορισμοί backup δεν πρέπει να συγκρούονται με τον παραγόμενο φάκελο PDF
+    cfg = _load()
+    old = cfg.get('nas_backup')
+    for p in cfg.get('paths') or []:
+        if not p or _is_rclone(p) or (old and _dir_relation(p, old) == 'same'):
+            continue
+        m = folder_conflict(der['pdf'], p)
+        if m:
+            errs.append(m)
+    return {'ok': not errs, 'errors': errs, 'missing': missing, **der}
+
+
+def set_nas_dir(nas_dir, create: bool = False) -> dict:
+    """Ορίζει τον γονικό φάκελο: ο προορισμός backup `<γονικός>\\backup` μπαίνει πρώτος στη λίστα (αντικαθιστά τον προηγούμενο
+    παραγόμενο)· οι υπόλοιποι προορισμοί (rclone, χειροκίνητοι) μένουν. Δεν δημιουργεί φακέλους χωρίς create=True.
+    ΔΕΝ αγγίζει το pc_config.json (το κάνει το main.js ΜΕΤΑ την επιτυχία)."""
+    chk = check_nas_dir(nas_dir)
+    if not chk['ok']:
+        raise ValueError(' '.join(chk['errors']))
+    d = str(nas_dir).strip()
+    if chk['missing']:
+        if not create:
+            return {'ok': False, 'need_create': chk['missing'], 'dir': d}
+        for n in chk['missing']:
+            os.makedirs(os.path.join(d, n), exist_ok=True)
+    cfg = _load()
+    old = cfg.get('nas_backup')
+    rest = [p for p in (cfg.get('paths') or []) if p and not (old and _dir_relation(p, old) == 'same')
+            and _dir_relation(p, chk['backup']) != 'same']
+    cfg['paths'] = [chk['backup']] + rest
+    cfg['nas_dir'] = d
+    cfg['nas_backup'] = chk['backup']
+    _save(cfg)
+    return {'ok': True, 'dir': d, 'backup': chk['backup'], 'pdf': chk['pdf'], 'created': chk['missing'] if create else []}
+
+
+def clear_nas_dir() -> dict:
+    """Επιστροφή στη χειροκίνητη ρύθμιση: οι προορισμοί μένουν όπως είναι, φεύγει μόνο η σύνδεση με τον γονικό."""
+    cfg = _load()
+    cfg.pop('nas_dir', None)
+    cfg.pop('nas_backup', None)
+    _save(cfg)
+    return {'ok': True}
+
+
 def get_config():
-    return _load()
+    cfg = dict(_load())
+    cfg['conflicts'] = folder_conflicts(PDF_STORE_DIR, [p for p in (cfg.get('paths') or []) if p]) if PDF_STORE_DIR else []
+    return cfg
 
 
 def set_enabled(enabled: bool) -> dict:
@@ -137,8 +297,16 @@ def save_config(paths: list, max_keep: int = 20):
         max_keep = 20
     max_keep = max(1, min(max_keep, 365))
 
+    new_paths = [p for p in paths if p]
+    errs = folder_conflicts(PDF_STORE_DIR, new_paths) if PDF_STORE_DIR else []
+    if errs:
+        raise ValueError('Οι ρυθμίσεις ΔΕΝ αποθηκεύτηκαν: ' + ' '.join(errs))
     cfg = _load()
-    cfg['paths'] = [p for p in paths if p]
+    nb = cfg.get('nas_backup')
+    if cfg.get('nas_dir') and nb and not any(_dir_relation(p, nb) == 'same' for p in new_paths):
+        raise ValueError(f'Οι ρυθμίσεις ΔΕΝ αποθηκεύτηκαν: ο προορισμός «{nb}» ορίζεται από τον «Φάκελο InvoiceBook στον NAS» και δεν αφαιρείται. '
+                         'Για να τον αλλάξεις, άλλαξε ή καθάρισε πρώτα τον φάκελο NAS.')
+    cfg['paths'] = new_paths
     cfg['max_keep'] = max_keep
     _save(cfg)
     return cfg
@@ -218,6 +386,9 @@ def _check_destination(p: str) -> dict:
     err = _unreachable_error(p)
     if err:
         return {'kind': 'folder', 'ok': False, 'error': err}
+    conflict = folder_conflict(PDF_STORE_DIR, p) if PDF_STORE_DIR else None
+    if conflict:
+        return {'kind': 'folder', 'ok': False, 'error': conflict}
     if not Path(p).exists():
         return {'kind': 'folder', 'ok': False, 'error': 'Ο φάκελος δεν βρέθηκε (δεν είναι προσβάσιμος ή δεν υπάρχει ακόμα).'}
     return {'kind': 'folder', 'ok': True}
@@ -239,6 +410,13 @@ def apply_config_import(path: str, selected_paths: list, apply_settings: bool = 
     δεν εμπιστευόμαστε το UI). Πριν γραφτεί, το τρέχον backup_config.json αντιγράφεται (κρατιούνται τα τελευταία 10)."""
     data = _read_config_export(path)
     chosen = [p for p in (selected_paths or []) if p in data['paths']]
+    cur = _load()
+    nb = cur.get('nas_backup') if cur.get('nas_dir') else None
+    if nb:                                    # ο προορισμός που παράγεται από τον φάκελο NAS δεν χάνεται με την εισαγωγή
+        chosen = [nb] + [p for p in chosen if _dir_relation(p, nb) != 'same']
+    errs = folder_conflicts(PDF_STORE_DIR, chosen) if PDF_STORE_DIR else []
+    if errs:
+        raise ValueError('Η εισαγωγή ΔΕΝ εφαρμόστηκε: ' + ' '.join(errs))
     cur_path = _config_path()
     saved_copy = None
     if cur_path.exists():
@@ -498,6 +676,9 @@ def do_backup(folder: str, max_keep: int = 20, reason: str = None) -> dict:
     # gate πριν από αυτό σε καμία άλλη κλήση -- μόνο εδώ, ώστε ένας πραγματικά αργός
     # ΑΛΛΑ προσβάσιμος προορισμός (π.χ. πρώτο sync χιλιάδων αρχείων) να ΜΗΝ κοπεί ποτέ
     # τεχνητά, μόνο ένας όντως απρόσιτος να αποτύχει γρήγορα.
+    conflict = folder_conflict(PDF_STORE_DIR, folder) if PDF_STORE_DIR else None
+    if conflict:
+        return {'ok': False, 'error': conflict, 'folder': folder}
     try:
         _check_reachable(folder)
     except Exception as e:
@@ -621,6 +802,9 @@ def _unchanged_since_last_ok(folder: str, dest_state: dict, current: dict) -> bo
 def _backup_pdf_store(dest_root: str) -> dict:
     if not PDF_STORE_DIR or not os.path.isdir(PDF_STORE_DIR):
         return {'ok': True, 'skipped': 'no pdf_store', 'folder': dest_root}
+    conflict = folder_conflict(PDF_STORE_DIR, dest_root)
+    if conflict:
+        return {'ok': False, 'error': conflict, 'folder': dest_root}
     # Φτηνός reachability έλεγχος ΠΡΙΝ το rclone copy -- χωρίς αυτό, ένα μη προσβάσιμο
     # τοπικό/NAS path (π.χ. αποσυνδεδεμένος δίσκος) κάνει το rclone να αποτυγχάνει σε
     # ΚΑΘΕ ένα από τα ~2740 αρχεία, 3 πλήρεις φορές (retry ολόκληρου του copy, default
@@ -741,6 +925,9 @@ def _prune_pdf_archives(folder: str):
 def _do_pdf_archive(folder: str, force: bool = False) -> dict:
     if not PDF_STORE_DIR or not os.path.isdir(PDF_STORE_DIR):
         return {'ok': True, 'skipped': 'no pdf_store', 'folder': folder}
+    conflict = folder_conflict(PDF_STORE_DIR, folder)
+    if conflict:
+        return {'ok': False, 'error': conflict, 'folder': folder}
     if not force and not _should_run_pdf_archive(folder):
         return {'ok': True, 'skipped': 'not due yet', 'folder': folder}
 
@@ -1047,6 +1234,10 @@ def run_all_backups(reason: str = None, folders_only: bool = False) -> dict:
     any_ok = False
     for p in paths:
         dest_start = time.monotonic()
+        conflict = folder_conflict(PDF_STORE_DIR, p) if PDF_STORE_DIR else None
+        if conflict:                      # δεν γράφεται ΤΙΠΟΤΑ σε προορισμό που συγκρούεται με τον φάκελο PDF
+            results.append({'folder': p, 'error': conflict, 'skipped': 'conflict', 'elapsed_sec': 0})
+            continue
         if _unchanged_since_last_ok(p, dest_state, current):
             results.append({'folder': p, 'skipped': 'no changes since last backup', 'elapsed_sec': round(time.monotonic() - dest_start, 1)})
             any_ok = True

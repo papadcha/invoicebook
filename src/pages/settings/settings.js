@@ -395,7 +395,25 @@ async function loadBackupSettings() {
   document.getElementById('bk-maxkeep-label').textContent = cfg.max_keep ?? 20;
   renderEnabledState(cfg.enabled);
   document.getElementById('bk-folders-only').checked = cfg.close_backup_folders_only === true;
+  const cf = document.getElementById('bk-conflicts');
+  if (cf) {
+    cf.style.display = (cfg.conflicts && cfg.conflicts.length) ? '' : 'none';
+    cf.textContent = (cfg.conflicts && cfg.conflicts.length)
+      ? '⛔ Ρύθμιση που δεν επιτρέπεται — το backup ΔΕΝ θα γράψει σε αυτούς τους προορισμούς μέχρι να διορθωθούν: ' + cfg.conflicts.join(' ')
+      : '';
+  }
   renderPathsList();
+  // Ο προορισμός που παράγεται από τον «Φάκελο InvoiceBook στον NAS» δεν αλλάζει/αφαιρείται από εδώ
+  if (cfg.nas_dir && cfg.nas_backup) {
+    document.querySelectorAll('#bk-paths-list [data-bk-path-row]').forEach(row => {
+      const i = row.querySelector('[data-bk-path-input]');
+      if (i.value !== cfg.nas_backup) return;
+      i.readOnly = true;
+      i.title = 'Παράγεται από τον «Φάκελο InvoiceBook στον NAS» (παραπάνω)';
+      row.querySelector('[data-bk-pick]').style.display = 'none';
+      row.querySelector('[data-bk-remove-row]').style.display = 'none';
+    });
+  }
   renderLastStatus(cfg);
   await renderRemotesTable();
   await renderHistory();
@@ -410,6 +428,14 @@ loadBackupSettings();
   const input = document.getElementById('pdfdir-input');
   const status = document.getElementById('pdfdir-status');
   const info = await window.api.getPdfDir();
+  if (info.nasDir) {                           // ο φάκελος PDF παράγεται από τον φάκελο NAS
+    input.disabled = true;
+    document.getElementById('pdfdir-pick-btn').disabled = true;
+    document.getElementById('pdfdir-save-btn').disabled = true;
+    input.value = info.current;
+    status.textContent = 'Ορίζεται από τον «Φάκελο InvoiceBook στον NAS» (παραπάνω).';
+    return;
+  }
   input.value = info.saved;
   input.placeholder = info.default;
   status.textContent = `Σε χρήση τώρα: ${info.current}` + (info.env ? ' (ορίζεται από τη μεταβλητή INVOICEBOOK_PDF_DIR)' : '');
@@ -493,4 +519,30 @@ function showUpdate(version, u) {
   showUpdate(mode.version, mode.update);
   window.api.onUpdateState(u => showUpdate(mode.version, u));
   $('update-check-btn').addEventListener('click', async () => showUpdate(mode.version, await window.api.checkUpdate()));
+})();
+
+// ── ΦΑΚΕΛΟΣ INVOICEBOOK ΣΤΟΝ NAS (ανά υπολογιστή) ───────────────────────────
+(async () => {
+  const input = document.getElementById('nasdir-input');
+  const status = document.getElementById('nasdir-status');
+  if (!input) return;
+  const info = await window.api.getPdfDir();
+  input.value = info.nasDir || '';
+  status.textContent = info.nasDir
+    ? `Σε χρήση: PDF → ${info.nasDir}\\pdf_store · backup → ${info.nasDir}\\backup`
+    : (info.env ? 'Ο φάκελος PDF ορίζεται από τη μεταβλητή INVOICEBOOK_PDF_DIR — δεν αλλάζει από εδώ.' : 'Δεν έχει οριστεί (χειροκίνητη ρύθμιση).');
+  document.getElementById('nasdir-pick-btn').addEventListener('click', async () => {
+    const dir = await window.api.openDir();
+    if (dir) input.value = dir;
+  });
+  document.getElementById('nasdir-save-btn').addEventListener('click', async () => {
+    const value = input.value.trim();
+    if (!value && info.nasDir && !await App.confirmAsync('Θα επιστρέψεις στη χειροκίνητη ρύθμιση. Οι τρέχοντες προορισμοί και ο φάκελος PDF μένουν όπως είναι. Συνέχεια;')) return;
+    let r = await window.api.setNasDir(value, false);
+    if (!r.ok && r.needCreate && r.needCreate.length) {
+      if (!await App.confirmAsync(`Στον φάκελο «${value}» λείπουν οι υποφάκελοι: ${r.needCreate.join(', ')}. Να δημιουργηθούν;`)) return;
+      r = await window.api.setNasDir(value, true);
+    }
+    if (!r.ok) status.textContent = r.error || 'Δεν αποθηκεύτηκε.';
+  });
 })();
