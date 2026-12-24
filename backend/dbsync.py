@@ -3,6 +3,7 @@
 # Διαφορές από το πρωτότυπο: όνομα αρχείων invoicebook_*· αφαιρέθηκαν οι κλήσεις backup._restore_adeies/_backup_adeies (αντίγραφα αδειών: μόνο ExpVault+).
 # + 2026-12-15: ΠΡΟΣΤΑΣΙΑ ΚΕΝΗΣ/ΑΠΟΚΟΜΜΕΝΗΣ ΒΑΣΗΣ (GUARD_TABLES, SCHEMA_CHECK, _guard) (περάστηκε στο ExpVault+ v3).
 # + 2026-12-16: κενή βάση νέου υπολογιστή δεν θεωρείται «με αλλαγές» — _is_blank() (περάστηκε στο ExpVault+ v3).
+# + 2026-12-24: _folder_dests μόνο από προορισμούς δεδομένων (`paths`)· οι `heartbeat_paths` δεν δέχονται βάση (ίδια αλλαγή στο ExpVault+ v3).
 #   Το αρχείο δεν περιέχει τίποτα ειδικό για μία εφαρμογή: οι πίνακες/ο έλεγχος σχήματος ορίζονται από το bridge.py της καθεμιάς.
 """
 dbsync.py — συγχρονισμός της βάσης μέσω φακέλου NAS (ένας γράφων τη φορά, βλ. lease.py).
@@ -88,7 +89,8 @@ def is_dirty() -> bool:
 # ── απομακρυσμένη κατάσταση ─────────────────────────────────────────────────
 
 def _folder_dests() -> list:
-    return [d for d in presence._destinations() if d['kind'] == 'folder']
+    # Μόνο οι προορισμοί δεδομένων (`paths`)· οι `heartbeat_paths` δεν δέχονται βάση ούτε PDF αδειών.
+    return [d for d in presence._destinations(data_only=True) if d['kind'] == 'folder']
 
 
 def _sync_dir(dest) -> Path:
