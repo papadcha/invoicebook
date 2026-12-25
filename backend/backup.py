@@ -290,7 +290,7 @@ def set_enabled(enabled: bool) -> dict:
     return cfg
 
 
-def save_config(paths: list, max_keep: int = 20):
+def save_config(paths: list, max_keep: int = 20, heartbeat_paths=None):
     try:
         max_keep = int(max_keep)
     except (TypeError, ValueError):
@@ -308,6 +308,14 @@ def save_config(paths: list, max_keep: int = 20):
                          'Για να τον αλλάξεις, άλλαξε ή καθάρισε πρώτα τον φάκελο NAS.')
     cfg['paths'] = new_paths
     cfg['max_keep'] = max_keep
+    if heartbeat_paths is not None:
+        # Προορισμοί ΜΟΝΟ για heartbeat/δικαίωμα (π.χ. δεύτερος NAS) — όχι backup/βάση/PDF. Χωρίς κενά και διπλότυπα.
+        hb = []
+        for p in heartbeat_paths:
+            p = (p or '').strip()
+            if p and p not in hb and p not in [x.strip() for x in new_paths]:
+                hb.append(p)
+        cfg['heartbeat_paths'] = hb
     _save(cfg)
     return cfg
 

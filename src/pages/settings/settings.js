@@ -218,7 +218,8 @@ document.getElementById('bk-save-btn').addEventListener('click', async () => {
   const maxKeep = parseInt(document.getElementById('bk-maxkeep').value, 10) || 20;
   const unlock = _lock(document.getElementById('bk-save-btn'));
   try {
-    await pyCallStrict('save_backup_config', { paths, max_keep: maxKeep });
+    const heartbeat_paths = document.getElementById('bk-hbpath').value.split('\n').map(s => s.trim()).filter(Boolean);
+    await pyCallStrict('save_backup_config', { paths, max_keep: maxKeep, heartbeat_paths });
     App.toast('Οι ρυθμίσεις αποθηκεύτηκαν', 'ok');
     document.getElementById('bk-maxkeep-label').textContent = maxKeep;
     renderHistory();
@@ -391,6 +392,7 @@ document.getElementById('bk-cfg-import-btn').addEventListener('click', async () 
 async function loadBackupSettings() {
   const cfg = await pyCall('get_backup_config') || { paths: [], max_keep: 20 };
   currentPaths = cfg.paths || [];
+  document.getElementById('bk-hbpath').value = (cfg.heartbeat_paths ?? []).join('\n');
   document.getElementById('bk-maxkeep').value = cfg.max_keep ?? 20;
   document.getElementById('bk-maxkeep-label').textContent = cfg.max_keep ?? 20;
   renderEnabledState(cfg.enabled);

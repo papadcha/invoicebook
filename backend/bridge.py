@@ -567,7 +567,7 @@ def handle(cmd, payload):
         return backup.check_pdf_dir(payload.get('dir'))
 
     if cmd == 'save_backup_config':
-        return backup.save_config(payload.get('paths') or [], payload.get('max_keep', 20))
+        return backup.save_config(payload.get('paths') or [], payload.get('max_keep', 20), payload.get('heartbeat_paths'))
 
     if cmd == 'set_backup_enabled':
         return backup.set_enabled(payload.get('enabled'))

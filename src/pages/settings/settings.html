@@ -79,6 +79,12 @@
   <div id="bk-conflicts" class="muted-sm" style="display:none;color:var(--danger);margin-bottom:8px;"></div>
   <div id="bk-paths-list"></div>
   <button type="button" class="btn btn-outline btn-sm" id="bk-add-path-btn">+ Προορισμός</button>
+  <div style="margin-top:20px;">
+    <label for="bk-hbpath">Μόνο παρουσία / δικαίωμα καταχώρησης
+      <span class="muted-sm"> — π.χ. δεύτερος NAS (ένας φάκελος ανά γραμμή)</span></label>
+    <textarea id="bk-hbpath" rows="2" placeholder="π.χ. \\NAS2\Projects\invoicebook" style="width:100%; box-sizing:border-box;"></textarea>
+    <p class="muted-sm" style="margin-top:4px;">Εδώ γράφονται <b>μόνο</b> τα μικρά αρχεία παρουσίας και δικαιώματος. <b>Δεν</b> γίνεται backup, ούτε αποθήκευση της βάσης ή των PDF.</p>
+  </div>
   <div class="form-row" style="margin-top:16px; max-width:220px;">
     <div>
       <label for="bk-maxkeep">Πλήθος αντιγράφων DB προς διατήρηση (ανά προορισμό)</label>
