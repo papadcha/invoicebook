@@ -4,6 +4,7 @@
 # + 2026-12-15: ΠΡΟΣΤΑΣΙΑ ΚΕΝΗΣ/ΑΠΟΚΟΜΜΕΝΗΣ ΒΑΣΗΣ (GUARD_TABLES, SCHEMA_CHECK, _guard) (περάστηκε στο ExpVault+ v3).
 # + 2026-12-16: κενή βάση νέου υπολογιστή δεν θεωρείται «με αλλαγές» — _is_blank() (περάστηκε στο ExpVault+ v3).
 # + 2026-12-24: _folder_dests μόνο από προορισμούς δεδομένων (`paths`)· οι `heartbeat_paths` δεν δέχονται βάση (ίδια αλλαγή στο ExpVault+ v3).
+# + 2026-12-25: `check()` — προορισμός δεδομένων που έμεινε πίσω (`lagging`) θεωρείται εκκρεμές ανέβασμα (ίδια αλλαγή στο ExpVault+ v3, commit 322851b).
 #   Το αρχείο δεν περιέχει τίποτα ειδικό για μία εφαρμογή: οι πίνακες/ο έλεγχος σχήματος ορίζονται από το bridge.py της καθεμιάς.
 """
 dbsync.py — συγχρονισμός της βάσης μέσω φακέλου NAS (ένας γράφων τη φορά, βλ. lease.py).
@@ -213,7 +214,20 @@ def check() -> dict:
     if remote_v > local_v:
         return {'status': 'conflict' if dirty else 'remote_newer', 'dirty': dirty,
                 'pending': dirty, **info}
-    return {'status': 'in_sync', 'dirty': dirty, 'pending': dirty, **info}
+    # Προορισμός που απαντά αλλά έχει παλαιότερη (ή καθόλου) βάση από την καλύτερη: έμεινε πίσω (π.χ. ήταν εκτός
+    # όταν ανέβηκε η τελευταία έκδοση). Θεωρείται εκκρεμές ανέβασμα, ώστε ο κάτοχος να τον ενημερώσει·
+    # αλλιώς ένας άλλος υπολογιστής που βασίζεται σε αυτόν θα έβλεπε παλιά βάση.
+    lagging = []
+    for d, r in reads:
+        if not r['ok']:
+            continue
+        s = r.get('state')
+        v = (s or {}).get('version', 0)
+        if v < remote_v:
+            lagging.append({'destination': d['base'], 'version': v})
+    if lagging:
+        info['lagging'] = lagging
+    return {'status': 'in_sync', 'dirty': dirty, 'pending': dirty or bool(lagging), **info}
 
 
 def pull(force: bool = False) -> dict:
