@@ -349,6 +349,7 @@ def export_config(path: str) -> dict:
         'max_keep': cfg.get('max_keep', 20),
         'enabled': cfg.get('enabled', True) is not False,
         'close_backup_folders_only': cfg.get('close_backup_folders_only') is True,
+        'heartbeat_paths': [p for p in cfg.get('heartbeat_paths', []) if p],
     }
     tmp = str(path) + '.tmp'
     with open(tmp, 'w', encoding='utf-8') as fh:
@@ -376,8 +377,16 @@ def _read_config_export(path: str) -> dict:
         max_keep = max(1, min(int(data.get('max_keep', 20)), 365))
     except (TypeError, ValueError):
         max_keep = 20
+    # Παλιά αρχεία δεν έχουν το κλειδί: None = «μην αγγίξεις τα heartbeat_paths του PC».
+    heartbeat = None
+    if isinstance(data.get('heartbeat_paths'), list):
+        heartbeat = []
+        for p in data['heartbeat_paths']:
+            if isinstance(p, str) and p.strip() and len(p) <= 500 and '\n' not in p and p.strip() not in heartbeat:
+                heartbeat.append(p.strip())
     return {
         'exported_at': str(data.get('exported_at') or ''), 'exported_from': str(data.get('exported_from') or ''),
+        'heartbeat_paths': heartbeat,
         'paths': paths, 'max_keep': max_keep, 'enabled': data.get('enabled') is not False,
         'close_backup_folders_only': data.get('close_backup_folders_only') is True,
     }
@@ -409,6 +418,7 @@ def preview_config_import(path: str) -> dict:
         'file': {'exported_at': data['exported_at'], 'exported_from': data['exported_from']},
         'settings': {k: data[k] for k in ('max_keep', 'enabled', 'close_backup_folders_only')},
         'paths': [{'path': p, **_check_destination(p)} for p in data['paths']],
+        'heartbeat_paths': [{'path': p, **_check_destination(p)} for p in (data['heartbeat_paths'] or [])],
         'current': {k: v for k, v in _load().items() if k in ('paths', 'max_keep', 'enabled', 'close_backup_folders_only')},
     }
 
@@ -444,6 +454,8 @@ def apply_config_import(path: str, selected_paths: list, apply_settings: bool = 
         cfg['max_keep'] = data['max_keep']
         cfg['enabled'] = data['enabled']
         cfg['close_backup_folders_only'] = data['close_backup_folders_only']
+        if data['heartbeat_paths'] is not None:
+            cfg['heartbeat_paths'] = [p for p in data['heartbeat_paths'] if p not in chosen]
     _save(cfg)
     return {'ok': True, 'saved_copy': saved_copy.name if saved_copy else None, 'paths': len(chosen), 'config': cfg}
 
