@@ -154,8 +154,9 @@ def _read_one(dest: dict) -> dict:
             return {'ok': False, 'users': [], 'error': err}
         try:
             base = Path(dest['base'])
-            if not base.exists():
-                return {'ok': False, 'users': [], 'error': f"Ο φάκελος «{dest['base']}» δεν βρέθηκε."}
+            ferr = backup._folder_error(dest['base'])
+            if ferr:
+                return {'ok': False, 'users': [], 'error': ferr}
             d = _folder_presence_dir(dest)
             return {'ok': True, 'users': _parse(d) if d.exists() else []}
         except Exception as e:

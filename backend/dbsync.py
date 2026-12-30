@@ -104,8 +104,9 @@ def _read_remote(dest) -> dict:
     if err:
         return {'ok': False, 'state': None, 'error': err}
     try:
-        if not Path(dest['base']).exists():
-            return {'ok': False, 'state': None, 'error': f"Ο φάκελος «{dest['base']}» δεν βρέθηκε."}
+        ferr = backup._folder_error(dest['base'])
+        if ferr:
+            return {'ok': False, 'state': None, 'error': ferr}
         f = _sync_dir(dest) / STATE_FILE
         if not f.exists():
             return {'ok': True, 'state': None}

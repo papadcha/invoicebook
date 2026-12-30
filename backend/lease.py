@@ -130,9 +130,9 @@ def _read_one(dest: dict) -> dict:
             return {'ok': False, 'lease': None, 'age': None, 'error': err}
         base = Path(dest['base'])
         try:
-            if not base.exists():
-                return {'ok': False, 'lease': None, 'age': None,
-                        'error': f"Ο φάκελος «{dest['base']}» δεν βρέθηκε."}
+            ferr = backup._folder_error(dest['base'])
+            if ferr:
+                return {'ok': False, 'lease': None, 'age': None, 'error': ferr}
             d = _folder_dir(dest)
             f = d / LEASE_FILE
             if not f.exists():

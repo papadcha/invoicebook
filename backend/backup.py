@@ -115,6 +115,23 @@ def _unreachable_error(folder: str):
         return f'Ο NAS «{host}» δεν είναι προσβάσιμος — ελέγξτε το δίκτυο ή το Tailscale.'
 
 
+def _folder_error(folder: str):
+    """None αν ο φάκελος υπάρχει και ανοίγει· αλλιώς μήνυμα με τον ΠΡΑΓΜΑΤΙΚΟ λόγο.
+    Το Path.exists() επιστρέφει False για ΚΑΘΕ σφάλμα (και άρνηση πρόσβασης), οπότε έλεγε «δεν βρέθηκε»
+    ακόμα κι όταν ο φάκελος υπάρχει αλλά δεν ανοίγει (π.χ. εφαρμογή που ξεκίνησε ως διαχειριστής
+    δεν βλέπει τις συνδέσεις δικτύου του χρήστη)."""
+    try:
+        os.stat(folder)
+        return None
+    except (FileNotFoundError, NotADirectoryError):
+        return f'Ο φάκελος «{folder}» δεν βρέθηκε.'
+    except PermissionError as e:
+        return (f'Δεν επιτρέπεται η πρόσβαση στον φάκελο «{folder}» ({e.strerror or e}). '
+                'Αν η εφαρμογή ξεκίνησε ως διαχειριστής, κλείστε την και ξεκινήστε την ως κανονικός χρήστης.')
+    except OSError as e:
+        return f'Ο φάκελος «{folder}» δεν είναι προσβάσιμος ({e.strerror or e}).'
+
+
 # ── Προστασία: ο φάκελος PDF και οι φάκελοι backup δεν πρέπει να είναι ίδιοι ή ο ένας μέσα στον άλλο ──────────
 # Ιστορικό (2026-12-17): ως προορισμός backup μπήκε ο γονικός φάκελος του NAS (`...\Invoicebook`, κομμένος από email·
 # ο σωστός ήταν `...\Invoicebook\backup`) που περιέχει ΚΑΙ το pdf_store. Το backup αντέγραψε το pdf_store σε `<προορισμός>\pdf_store`,
